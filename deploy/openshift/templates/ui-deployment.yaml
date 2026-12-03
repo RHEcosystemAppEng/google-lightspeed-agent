@@ -24,7 +24,7 @@ spec:
         runAsNonRoot: true
       containers:
         - name: standalone-ui
-          image: {{ include "lightspeed-agent.image" .Values.standaloneUI.image }}
+          image: {{ printf "%s:%s" .Values.standaloneUI.image.repository .Values.standaloneUI.image.tag }}
           imagePullPolicy: {{ .Values.standaloneUI.image.pullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false

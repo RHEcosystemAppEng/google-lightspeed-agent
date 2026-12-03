@@ -26,7 +26,7 @@ spec:
         runAsNonRoot: true
       containers:
         - name: postgresql
-          image: {{ include "lightspeed-agent.image" .Values.postgresql.image }}
+          image: {{ printf "%s:%s" .Values.postgresql.image.repository .Values.postgresql.image.tag }}
           imagePullPolicy: {{ .Values.postgresql.image.pullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false

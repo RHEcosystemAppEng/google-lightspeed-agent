@@ -157,7 +157,7 @@ spec:
         # Red Hat Lightspeed MCP Server (Sidecar)
         # ===================================================================
         - name: lightspeed-mcp
-          image: {{ include "lightspeed-agent.image" .Values.mcp.image }}
+          image: {{ printf "%s:%s" .Values.mcp.image.repository .Values.mcp.image.tag }}
           imagePullPolicy: {{ .Values.mcp.image.pullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false
