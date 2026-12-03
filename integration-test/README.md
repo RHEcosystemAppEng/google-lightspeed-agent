@@ -11,8 +11,10 @@ their associated agent traces.
 ## Connect the existing Konflux application
 
 1. Verify the GitHub App for the target Konflux cluster and move this repository's
-   PaC registration to that cluster. Update the two existing components to use
-   GitHub `main` with their current build contexts and output repositories.
+   PaC registration to that cluster. Konflux treats a component's Git source as
+   immutable. Re-onboard both component names from GitHub `main` with their
+   current build contexts and output repositories. Preserve the application's
+   integration scenarios when replacing the component records.
 2. In `agent-deploy-and-evaluate`, use the public GitHub Git resolver URL and pin
    the reviewed commit containing `integration-test/pipeline-abevalflow.yaml`.
    Keep the `push` context. The public resolver requires only `url`, `revision`,
