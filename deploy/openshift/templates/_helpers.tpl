@@ -27,10 +27,34 @@ Common labels
 {{- define "lightspeed-agent.labels" -}}
 app.kubernetes.io/name: {{ include "lightspeed-agent.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/version: {{ .Values.agent.image.tag | default .Chart.AppVersion | quote }}
+app.kubernetes.io/version: {{ .Values.agent.image.tag | default .Chart.AppVersion | include "lightspeed-agent.sanitizeLabelValue" | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/part-of: lightspeed-agent
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/*
+Sanitize an arbitrary string (e.g. an image tag, which may be a digest like
+"sha256:<hex>") into a valid Kubernetes label value: <= 63 chars, alphanumeric
+plus '-', '_', '.', starting/ending with an alphanumeric character.
+Usage: {{ include "lightspeed-agent.sanitizeLabelValue" $value }}
+*/}}
+{{- define "lightspeed-agent.sanitizeLabelValue" -}}
+{{- . | replace ":" "-" | trunc 63 | trimSuffix "-" | trimSuffix "_" | trimSuffix "." -}}
+{{- end }}
+
+{{/*
+Render an image reference as "repository:tag" for a normal tag, or
+"repository@tag" when tag is a digest (e.g. Konflux Snapshot component
+images are always passed as sha256:<hex>, which must use '@' not ':').
+Usage: {{ include "lightspeed-agent.image" .Values.agent.image }}
+*/}}
+{{- define "lightspeed-agent.image" -}}
+{{- if hasPrefix "sha256:" .tag -}}
+{{- printf "%s@%s" .repository .tag -}}
+{{- else -}}
+{{- printf "%s:%s" .repository .tag -}}
+{{- end -}}
 {{- end }}
 
 {{/*

@@ -30,7 +30,7 @@ spec:
         # Lightspeed Agent
         # ===================================================================
         - name: lightspeed-agent
-          image: {{ printf "%s:%s" .Values.agent.image.repository .Values.agent.image.tag }}
+          image: {{ include "lightspeed-agent.image" .Values.agent.image }}
           imagePullPolicy: {{ .Values.agent.image.pullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false
@@ -157,7 +157,7 @@ spec:
         # Red Hat Lightspeed MCP Server (Sidecar)
         # ===================================================================
         - name: lightspeed-mcp
-          image: {{ printf "%s:%s" .Values.mcp.image.repository .Values.mcp.image.tag }}
+          image: {{ include "lightspeed-agent.image" .Values.mcp.image }}
           imagePullPolicy: {{ .Values.mcp.image.pullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false
