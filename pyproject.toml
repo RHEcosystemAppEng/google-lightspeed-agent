@@ -50,6 +50,8 @@ dependencies = [
     "python-json-logger>=3.0.0",
     # CVE-2026-119194/119195/119196: pyasn1 < 0.6.5 ASN.1 decoding quadratic time DoS
     "pyasn1>=0.6.5",
+    # CVE-2026-144333 and related filelock shared-directory lock issues fixed in 4.3.0
+    "filelock>=4.3.0",
 ]
 
 [project.optional-dependencies]
