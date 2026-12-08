@@ -8,6 +8,21 @@ token, and scores the commit's `evals/dataset.json` with ABEvalFlow. The evaluat
 task publishes `TEST_OUTPUT` and `mlflow-run-id`. MLflow stores case scores and
 their associated agent traces.
 
+## Matching agent and handler builds
+
+Konflux creates a Snapshot as each push build finishes. When only one image is
+present or the Git revisions differ, this scenario reports a warning and skips
+deployment, Stage sign-in, and evaluation. The next Snapshot with both images
+at the same Git revision runs the required evaluation.
+
+Konflux treats warnings as passing for auto-release. Configure the application's
+ReleasePlan with the `release.appstudio.openshift.io/auto-release` annotation
+from [auto-release.cel](auto-release.cel) before enabling automatic releases.
+It checks both component names, Git sources, revisions, and image digests.
+Keep the same-named label set to `"false"` as a fallback for controllers that
+do not support the annotation. Prefix the annotation expression with
+`false &&` while releases are paused.
+
 ## Connect the existing Konflux application
 
 1. Verify the GitHub App for the target Konflux cluster and move this repository's

@@ -87,58 +87,40 @@ spec:
             #!/bin/bash
             set -euo pipefail
 
-            echo "=== Snapshot components ==="
-            echo "${SNAPSHOT}" | jq -r '.components[] | "\(.name)  rev=\(.source.git.revision)  url=\(.source.git.url)"'
-            echo "==========================="
+            EXPECTED_REPO=https://github.com/rhecosystemappeng/google-lightspeed-agent
 
-            AGENT_REV=$(echo "${SNAPSHOT}" | jq -r \
-              '.components[] | select(.name == "google-lightspeed-agent") | .source.git.revision' \
-              | head -n1)
-            HANDLER_REV=$(echo "${SNAPSHOT}" | jq -r \
-              '.components[] | select(.name == "google-marketplace-handler") | .source.git.revision' \
-              | head -n1)
-
-            echo "Agent revision   : ${AGENT_REV:-<missing>}"
-            echo "Handler revision : ${HANDLER_REV:-<missing>}"
-
-            emit_failure_and_stop() {
-              local reason="$1"
-              echo ""
-              echo "Guard: intermediate/incomplete Snapshot — ${reason}"
-              echo "Failing this PipelineRun so the Snapshot is not treated as successful."
-              echo -n "false" | tee "$(results.proceed.path)"
-              exit 1
+            component_revision() {
+              local name="$1"
+              jq -er --arg name "$name" --arg repo "$EXPECTED_REPO" '
+                [.components[] | select(.name == $name)] |
+                if length == 0 then ""
+                elif length != 1 then error("Duplicate Snapshot entries for " + $name)
+                else .[0].source.git |
+                  if ((.url // "") | ascii_downcase | sub("\\.git$"; "")) != $repo
+                    then error($name + " did not build from the Lightspeed GitHub repository")
+                  elif ((.revision // "") | test("^[0-9a-f]{40}$") | not)
+                    then error($name + " is missing a full Git commit SHA")
+                  else .revision end
+                end
+              ' <<< "$SNAPSHOT"
             }
 
-            if [ -z "${AGENT_REV}" ] || [ "${AGENT_REV}" = "null" ]; then
-              emit_failure_and_stop "google-lightspeed-agent revision missing from Snapshot"
-            fi
-            if [ -z "${HANDLER_REV}" ] || [ "${HANDLER_REV}" = "null" ]; then
-              emit_failure_and_stop "google-marketplace-handler revision missing from Snapshot"
-            fi
-            if [ "${AGENT_REV}" != "${HANDLER_REV}" ]; then
-              emit_failure_and_stop \
-                "components built from different commits (${AGENT_REV} vs ${HANDLER_REV})"
-            fi
-            if [[ ! "${AGENT_REV}" =~ ^[0-9a-f]{40}$ ]]; then
-              emit_failure_and_stop "expected a full Git commit SHA"
-            fi
-            EXPECTED_REPO=https://github.com/rhecosystemappeng/google-lightspeed-agent
-            for component in google-lightspeed-agent google-marketplace-handler; do
-              REPO=$(jq -r --arg name "${component}" \
-                '.components[] | select(.name == $name) | .source.git.url // empty' <<< "${SNAPSHOT}")
-              REPO=${REPO%.git}
-              if [[ "${REPO,,}" != "${EXPECTED_REPO}" ]]; then
-                emit_failure_and_stop "${component} did not build from the Lightspeed GitHub repository"
-              fi
-            done
+            AGENT_REV=$(component_revision google-lightspeed-agent)
+            HANDLER_REV=$(component_revision google-marketplace-handler)
+            echo "Agent revision: ${AGENT_REV:-<missing>}"
+            echo "Handler revision: ${HANDLER_REV:-<missing>}"
 
-            echo ""
-            echo "Guard: both components at ${AGENT_REV} — proceed=true."
-            echo -n "true" | tee "$(results.proceed.path)"
+            if [[ -z "$AGENT_REV" && -z "$HANDLER_REV" ]]; then
+              echo "Snapshot contains no Lightspeed components." >&2
+              exit 1
+            fi
+            if [[ "$AGENT_REV" != "$HANDLER_REV" ]]; then
+              printf '%s' false > "$(results.proceed.path)"
+              exit 0
+            fi
 
-    # Kept for compatibility if proceed=false without check exiting; normally
-    # check-monorepo-sha exits 1 on intermediates so this task is skipped.
+            printf '%s' true > "$(results.proceed.path)"
+
     - name: record-skipped
       runAfter:
       - check-monorepo-sha
@@ -155,9 +137,10 @@ spec:
           script: |
             #!/bin/bash
             set -euo pipefail
-            TS=$(date -u --iso-8601=seconds)
-            echo "Skipping integration test: intermediate monorepo Snapshot."
-            echo -n "{\"result\":\"FAILURE\",\"timestamp\":\"${TS}\",\"failures\":1,\"successes\":0,\"warnings\":0}" \
+            NOTE="Waiting for the Lightspeed agent and handler images from the same Git commit. Deployment and evaluation were skipped."
+            echo "$NOTE"
+            jq -cn --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg note "$NOTE" \
+              '{result:"WARNING",$timestamp,$note,successes:0,failures:0,warnings:1}' \
               > "$(results.TEST_OUTPUT.path)"
 
     - name: parse-snapshot
@@ -835,30 +818,6 @@ spec:
             printf '{"result":"%s","timestamp":"%s","successes":%s,"failures":%s,"warnings":0}' \
               "${RESULT}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${SUCCESSES}" "${FAILURES}" \
               > "$(results.TEST_OUTPUT.path)"
-
-    finally:
-    - name: cleanup
-      taskSpec:
-        volumes:
-        - name: kubeconfig
-          secret:
-            secretName: integration-test-kubeconfig
-            items:
-            - key: kubeconfig
-              path: config
-        steps:
-        - name: uninstall
-          image: quay.io/konflux-ci/konflux-test:stable
-          env:
-          - name: KUBECONFIG
-            value: /tmp/kube/config
-          volumeMounts:
-          - name: kubeconfig
-            mountPath: /tmp/kube
-            readOnly: true
-          script: |
-            #!/bin/bash
-            echo "Cleanup disabled for manual inspection — skipping helm uninstall."
 
   workspaces:
   - name: shared-workspace
