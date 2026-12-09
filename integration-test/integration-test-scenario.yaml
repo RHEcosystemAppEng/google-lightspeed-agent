@@ -1,0 +1,40 @@
+# Pin the resolver revision to the reviewed GitHub commit when applying in p02.
+apiVersion: appstudio.redhat.com/v1beta2
+kind: IntegrationTestScenario
+metadata:
+  name: agent-deploy-and-evaluate
+  namespace: ai5-marketplace-tenant
+  labels:
+    test.appstudio.openshift.io/optional: 'false'
+spec:
+  application: google-lightspeed-agent
+  contexts:
+  - description: Run after GitHub push builds produce a Snapshot.
+    name: push
+  params:
+  - name: EVALUATOR_IMAGE
+    value: quay.io/ecosystem-appeng/abevalflow-eval-base@sha256:ab4c0c3f85b28e6e2ff95844c7f6841448bdc6c7c640b51accdd7eac4984b266
+  - name: MLFLOW_TRACKING_URI
+    value: https://lightspeed-agent-mlflow-lightspeed-agent-mlflow.apps.ai5-devel.apps.eco-engineering.lab.eng.tlv2.redhat.com
+  - name: MLFLOW_AGENT_TRACKING_URI
+    value: http://lightspeed-agent-mlflow.lightspeed-agent-mlflow.svc.cluster.local:5000
+  - name: JUDGE_URL
+    value: https://api.enmaas.devshift.net
+  - name: JUDGE_MODEL
+    value: rits/zai-org/glm-5-3
+  - name: JUDGE_REASONING_EFFORT
+    value: low
+  - name: JUDGE_PROVIDER
+    value: anthropic
+  - name: JUDGE_STREAM
+    value: 'true'
+  resolverRef:
+    params:
+    - name: url
+      value: https://github.com/RHEcosystemAppEng/google-lightspeed-agent.git
+    - name: revision
+      value: main
+    - name: pathInRepo
+      value: integration-test/pipeline-abevalflow.yaml
+    resolver: git
+    resourceKind: pipelinerun

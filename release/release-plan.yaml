@@ -1,0 +1,54 @@
+# Pin the resolver revision to the reviewed GitHub commit when applying in p02.
+# Auto-release stays paused until a matched Snapshot passes evaluation and release is verified.
+apiVersion: appstudio.redhat.com/v1alpha1
+kind: ReleasePlan
+metadata:
+  name: openshift-dev-release
+  namespace: ai5-marketplace-tenant
+  labels:
+    release.appstudio.openshift.io/auto-release: 'false'
+    release.appstudio.openshift.io/standing-attribution: 'true'
+  annotations:
+    release.appstudio.openshift.io/auto-release: |-
+      false && (shouldRelease() &&
+      size(snapshot.spec.components) == 2 &&
+      snapshot.spec.components.exists(c, c.name == "google-lightspeed-agent") &&
+      snapshot.spec.components.exists(c, c.name == "google-marketplace-handler") &&
+      snapshot.spec.components.all(c,
+        has(c.containerImage) && c.containerImage.matches("@sha256:[0-9a-f]{64}$") &&
+        has(c.source) && has(c.source.git) &&
+        has(c.source.git.url) &&
+        c.source.git.url.matches("(?i)^https://github[.]com/rhecosystemappeng/google-lightspeed-agent([.]git)?$") &&
+        has(c.source.git.revision) && c.source.git.revision.matches("^[0-9a-f]{40}$") &&
+        c.source.git.revision == snapshot.spec.components[0].source.git.revision)
+      )
+spec:
+  application: google-lightspeed-agent
+  releaseGracePeriodDays: 7
+  tenantPipeline:
+    params:
+    - name: gitopsRepoUrl
+      value: https://gitlab.cee.redhat.com/ai5-marketplace/google-lightspeed-agent-gitops.git
+    - name: gitopsBaseBranch
+      value: main
+    - name: gitopsValuesPaths
+      value: openshift/values-override.yaml,google-cloud/stage/values-override.yaml
+    - name: applicationName
+      value: google-lightspeed-agent
+    - name: gitopsTokenSecretName
+      value: gitops-mr-secret-gitlab
+    - name: gitopsTokenSecretKey
+      value: password
+    - name: konfluxConsoleUrl
+      value: https://konflux-ui.apps.stone-prod-p02.hjvn.p1.openshiftapps.com
+    pipelineRef:
+      params:
+      - name: url
+        value: https://github.com/RHEcosystemAppEng/google-lightspeed-agent.git
+      - name: revision
+        value: main
+      - name: pathInRepo
+        value: release/pipeline.yaml
+      resolver: git
+      useEmptyDir: true
+    serviceAccountName: konflux-integration-runner
