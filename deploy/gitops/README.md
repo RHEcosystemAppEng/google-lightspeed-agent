@@ -133,7 +133,7 @@ Application secrets (SSO credentials, database URLs, etc.) are stored in **GCP S
 
 ### Load Balancer and DNS Setup
 
-When load balancers are enabled (`loadBalancer.agent.enabled: "true"` or `loadBalancer.handler.enabled: "true"`), Cloud Build runs `setup-lb.sh` to create the full GCLB stack: static IP, Google-managed SSL certificate, serverless NEG, backend service, optional Cloud Armor WAF, URL map, HTTPS proxy, and forwarding rule.
+When load balancers are enabled (`loadBalancer.agent.enabled: "true"` or `loadBalancer.handler.enabled: "true"`), Cloud Build runs `setup-lb.sh` to create the full GCLB stack: static IP, Google-managed SSL certificate, shared SSL policy enforcing TLS 1.2+ with modern cipher suites, serverless NEG, backend service, optional Cloud Armor WAF, URL map, HTTPS proxy, and forwarding rule.
 
 This is **not** a chicken-and-egg problem — the deployment succeeds without DNS being configured:
 
@@ -152,6 +152,8 @@ This is **not** a chicken-and-egg problem — the deployment succeeds without DN
 5. **No redeployment needed** — once the cert status changes from `PROVISIONING` to `ACTIVE`, HTTPS traffic flows automatically.
 
 Subsequent deployments (image tag bumps, config changes) reuse the existing static IPs and certs. All `setup-lb.sh` commands are idempotent.
+
+The SSL policy (`{loadBalancer.name}-ssl-policy`, MODERN cipher profile, TLS 1.2 minimum) is shared by both HTTPS proxies and **re-asserted on every sync**, so the enforced TLS version and ciphers cannot drift between deployments. It is derived from `loadBalancer.name` — no additional values or Cloud Build substitutions are required. See [TLS Security Policy](../cloudrun/README.md#tls-security-policy) for details, including how to verify the handshake externally.
 
 ### Cloud Build Substitutions
 
@@ -302,7 +304,7 @@ If two instances use the same `project.id` without overriding resource names, th
 | Load balancer (name prefix) | `lightspeed-lb` | `loadBalancer.name` |
 | GitOps deploy service account | `lightspeed-gitops` | `SA_NAME` env var to `setup-gcp-sa.sh` |
 
-The `loadBalancer.name` value is a **prefix** for all GCLB sub-resources created per service (agent and handler): static IP, SSL certificate, serverless NEG, backend service, Cloud Armor policy, URL map, HTTPS proxy, and forwarding rule. Each follows the pattern `{name}-{service}-{type}` (e.g., `lightspeed-lb-agent-ip`, `lightspeed-lb-handler-backend`). Overriding `loadBalancer.name` is sufficient to avoid collisions for all of them.
+The `loadBalancer.name` value is a **prefix** for all GCLB sub-resources created per service (agent and handler): static IP, SSL certificate, serverless NEG, backend service, Cloud Armor policy, URL map, HTTPS proxy, and forwarding rule. Each follows the pattern `{name}-{service}-{type}` (e.g., `lightspeed-lb-agent-ip`, `lightspeed-lb-handler-backend`). One shared SSL policy per instance (`{name}-ssl-policy`, TLS 1.2+ with modern ciphers) is attached to both HTTPS proxies. Overriding `loadBalancer.name` is sufficient to avoid collisions for all of them.
 
 On the OpenShift side, K8s resources are scoped by Helm release name and namespace, so they don't collide as long as each instance uses a different release name or namespace.
 

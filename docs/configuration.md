@@ -315,7 +315,7 @@ See [Rate Limiting](rate-limiting.md) for details on the sliding window algorith
 
 ### Load Balancer (Cloud Run Only)
 
-Optional per-service Google Cloud Load Balancers (GCLB) provide SSL termination, DDoS protection, and Cloud Armor WAF. See [Cloud Run deployment](../deploy/cloudrun/README.md#load-balancer-optional) for full details.
+Optional per-service Google Cloud Load Balancers (GCLB) provide SSL termination, DDoS protection, and Cloud Armor WAF. Both HTTPS proxies share an SSL policy enforcing TLS 1.2+ with modern cipher suites (named `${LB_NAME}-ssl-policy`, re-asserted on every deployment). See [Cloud Run deployment](../deploy/cloudrun/README.md#load-balancer-optional) for full details and [TLS Security Policy](../deploy/cloudrun/README.md#tls-security-policy) for the enforced protocols and ciphers.
 
 > **OpenShift deployments** use Routes for TLS termination instead of GCLB. These variables do not apply. See [OpenShift deployment](../deploy/openshift/README.md) for OCP-specific configuration.
 
