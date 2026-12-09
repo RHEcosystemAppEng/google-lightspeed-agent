@@ -424,6 +424,56 @@ configure_pubsub_push() {
     log_info "  Auth SA: $PUBSUB_INVOKER_SA"
 }
 
+# Check whether a certificate name entry (exact or wildcard) covers a domain.
+# A wildcard matches exactly ONE label: '*.example.com' covers
+# 'foo.example.com' but NOT 'foo.bar.example.com'.
+cert_entry_covers() {
+    local entry="$1" domain="$2" suffix
+    [[ "$entry" == "$domain" ]] && return 0
+    case "$entry" in
+        \*.*) suffix="${entry#\*.}"
+              [[ "${domain#*.}" == "$suffix" ]] && return 0
+              ;;
+    esac
+    return 1
+}
+
+# Warn when an existing SSL certificate does not cover the service hostname.
+# External scans (e.g. Black Kite) flag hostname/certificate mismatches caused
+# by wildcard certificates that do not cover multi-level subdomains.
+# Usage: warn_if_cert_mismatch <cert_name> <domain_name> <proxy_name>
+warn_if_cert_mismatch() {
+    local cert_name="$1" domain_name="$2" proxy_name="$3"
+    local cert_domains cert_sans cert_names entry covered="false"
+    cert_domains=$(gcloud compute ssl-certificates describe "$cert_name" \
+        --global --project="$PROJECT_ID" \
+        --format='value(managed.domains)' 2>/dev/null || true)
+    cert_sans=$(gcloud compute ssl-certificates describe "$cert_name" \
+        --global --project="$PROJECT_ID" \
+        --format='value(subjectAlternativeNames)' 2>/dev/null || true)
+    # gcloud renders repeated fields as ';'-separated values
+    cert_names="${cert_domains//;/ } ${cert_sans//;/ }"
+    # Unable to determine coverage (empty output) — do not warn
+    [[ -z "${cert_names// /}" ]] && return 0
+    for entry in $cert_names; do
+        entry="${entry%,}"
+        if cert_entry_covers "$entry" "$domain_name"; then
+            covered="true"
+            break
+        fi
+    done
+    if [[ "$covered" != "true" ]]; then
+        log_warn "SSL certificate '$cert_name' does not cover '$domain_name'!"
+        log_warn "  A wildcard certificate matches only one label: '*.agents.redhat.com'"
+        log_warn "  does NOT cover multi-level subdomains like '$domain_name'."
+        log_warn "  External security scans flag this hostname/certificate mismatch."
+        log_warn "  To fix, create a certificate for the exact hostname and attach it:"
+        log_warn "    gcloud compute ssl-certificates create ${cert_name}-v2 --domains=$domain_name --global --project=$PROJECT_ID"
+        log_warn "    # wait for managed.status=ACTIVE, then:"
+        log_warn "    gcloud compute target-https-proxies update $proxy_name --ssl-certificates=${cert_name}-v2 --global --project=$PROJECT_ID"
+    fi
+}
+
 # =============================================================================
 # Configure per-service Google Cloud Load Balancer
 # =============================================================================
@@ -449,8 +499,28 @@ setup_service_lb() {
     local proxy_name="${LB_NAME}-${service_label}-https-proxy"
     local rule_name="${LB_NAME}-${service_label}-forwarding-rule"
     local ip_name="${LB_NAME}-${service_label}-ip"
+    local ssl_policy_name="${LB_NAME}-ssl-policy"
 
     log_info "Setting up load balancer for ${service_label} (${cloud_run_service})..."
+
+    # -------------------------------------------------------------------------
+    # Create SSL policy enforcing TLS 1.2+ with modern cipher suites
+    # -------------------------------------------------------------------------
+    # Without an explicit policy GCLB uses the Google Cloud default: minimum
+    # TLS 1.0 with the broad COMPATIBLE cipher profile, which external
+    # security scans flag for deprecated protocols and weak ciphers.
+    # MODERN allows only forward-secret AEAD suites (ECDHE + AES-GCM /
+    # ChaCha20-Poly1305); TLS 1.3 suites are always enabled on GCLB.
+    if ! gcloud compute ssl-policies describe "$ssl_policy_name" \
+        --project="$PROJECT_ID" &>/dev/null; then
+        gcloud compute ssl-policies create "$ssl_policy_name" \
+            --profile=MODERN \
+            --min-tls-version=1.2 \
+            --project="$PROJECT_ID"
+        log_info "SSL policy '$ssl_policy_name' created (TLS 1.2+, MODERN cipher profile)"
+    else
+        log_info "SSL policy '$ssl_policy_name' already exists"
+    fi
 
     # -------------------------------------------------------------------------
     # Create serverless NEG
@@ -616,17 +686,25 @@ setup_service_lb() {
         log_error "SSL certificate '$cert_name' does not exist. Run setup.sh first."
         return 1
     fi
+    [[ "$DRY_RUN" != "true" ]] && warn_if_cert_mismatch "$cert_name" "$_domain_name" "$proxy_name"
 
     if ! gcloud compute target-https-proxies describe "$proxy_name" \
         --global --project="$PROJECT_ID" &>/dev/null; then
         gcloud compute target-https-proxies create "$proxy_name" \
             --ssl-certificates="$cert_name" \
+            --ssl-policy="$ssl_policy_name" \
             --url-map="$url_map_name" \
             --global \
             --project="$PROJECT_ID"
         log_info "HTTPS proxy '$proxy_name' created"
     else
         log_info "HTTPS proxy '$proxy_name' already exists"
+        # Re-assert the SSL policy so the enforced TLS version and ciphers
+        # cannot silently regress between deployments.
+        gcloud compute target-https-proxies update "$proxy_name" \
+            --ssl-policy="$ssl_policy_name" \
+            --global --project="$PROJECT_ID"
+        log_info "SSL policy '$ssl_policy_name' attached to '$proxy_name'"
     fi
 
     # -------------------------------------------------------------------------

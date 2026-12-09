@@ -412,8 +412,9 @@ steps:
 
   # ==========================================================================
   # GCLB PHASE - Set up per-service Google Cloud Load Balancers
-  # Creates static IP, SSL cert, NEG, backend, Cloud Armor, URL map,
-  # HTTPS proxy, and forwarding rule for each enabled service.
+  # Creates static IP, SSL cert, shared SSL policy (TLS 1.2+, modern ciphers),
+  # NEG, backend, Cloud Armor, URL map, HTTPS proxy, and forwarding rule for
+  # each enabled service.
   # When LB is disabled for a service, overrides ingress to 'all'.
   # ==========================================================================
 
