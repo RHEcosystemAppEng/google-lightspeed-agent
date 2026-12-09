@@ -1,0 +1,829 @@
+# Konflux integration run for a matching agent and handler Snapshot.
+# Deploy and smoke-test the Snapshot, acquire a fresh SSO token, then run ABEvalFlow.
+# Konflux receives the execution outcome. MLflow holds agent traces and scores.
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  name: helm-integration-test
+spec:
+  timeouts:
+    pipeline: "4h"
+    tasks: "3h"
+  pipelineSpec:
+    params:
+    - name: SNAPSHOT
+      type: string
+      description: Snapshot of the application provided by Konflux.
+      default: ""
+    - name: EVALUATOR_IMAGE
+      type: string
+      description: ABEvalFlow evaluator image pinned by digest.
+    - name: MLFLOW_TRACKING_URI
+      type: string
+      description: Persistent MLflow endpoint reachable from the Konflux evaluator.
+    - name: MLFLOW_AGENT_TRACKING_URI
+      type: string
+      default: ""
+      description: Endpoint for agent trace export to the same tracker. Defaults to MLFLOW_TRACKING_URI.
+    - name: MLFLOW_AGENT_EXPERIMENT
+      type: string
+      default: lightspeed-konflux-agent
+    - name: MLFLOW_EVAL_EXPERIMENT
+      type: string
+      default: lightspeed-konflux-eval
+    - name: JUDGE_PROVIDER
+      type: string
+      default: anthropic
+    - name: JUDGE_URL
+      type: string
+      description: Judge API endpoint reachable from Konflux.
+    - name: JUDGE_MODEL
+      type: string
+      description: Model alias configured for the judge API.
+    - name: JUDGE_REASONING_EFFORT
+      type: string
+      default: medium
+    - name: JUDGE_STREAM
+      type: string
+      default: "true"
+    - name: JUDGE_SECRET
+      type: string
+      default: rh-telco-enmaas-credentials
+    - name: JUDGE_SECRET_KEY
+      type: string
+      default: api-key
+    - name: DATASET
+      type: string
+      description: Select the Snapshot's stock Lightspeed dataset or the packaged legacy dataset.
+      default: stock
+    - name: CASE_ID
+      type: string
+      description: Optional single case ID for a canary run.
+      default: ""
+    workspaces:
+    - name: shared-workspace
+      description: Snapshot dataset and short-lived A2A token.
+    tasks:
+    - name: check-monorepo-sha
+      params:
+      - name: SNAPSHOT
+        value: $(params.SNAPSHOT)
+      taskSpec:
+        params:
+        - name: SNAPSHOT
+          type: string
+        results:
+        - name: proceed
+          description: >
+            "true" if both monorepo components share the same git revision;
+            "false" for intermediate push Snapshots.
+        steps:
+        - name: verify
+          image: quay.io/konflux-ci/konflux-test:stable
+          env:
+          - name: SNAPSHOT
+            value: $(params.SNAPSHOT)
+          script: |
+            #!/bin/bash
+            set -euo pipefail
+
+            EXPECTED_REPO=https://github.com/rhecosystemappeng/google-lightspeed-agent
+
+            component_revision() {
+              local name="$1"
+              jq -er --arg name "$name" --arg repo "$EXPECTED_REPO" '
+                [.components[] | select(.name == $name)] |
+                if length == 0 then ""
+                elif length != 1 then error("Duplicate Snapshot entries for " + $name)
+                else .[0].source.git |
+                  if ((.url // "") | ascii_downcase | sub("\\.git$"; "")) != $repo
+                    then error($name + " did not build from the Lightspeed GitHub repository")
+                  elif ((.revision // "") | test("^[0-9a-f]{40}$") | not)
+                    then error($name + " is missing a full Git commit SHA")
+                  else .revision end
+                end
+              ' <<< "$SNAPSHOT"
+            }
+
+            AGENT_REV=$(component_revision google-lightspeed-agent)
+            HANDLER_REV=$(component_revision google-marketplace-handler)
+            echo "Agent revision: ${AGENT_REV:-<missing>}"
+            echo "Handler revision: ${HANDLER_REV:-<missing>}"
+
+            if [[ -z "$AGENT_REV" && -z "$HANDLER_REV" ]]; then
+              echo "Snapshot contains no Lightspeed components." >&2
+              exit 1
+            fi
+            if [[ "$AGENT_REV" != "$HANDLER_REV" ]]; then
+              printf '%s' false > "$(results.proceed.path)"
+              exit 0
+            fi
+
+            printf '%s' true > "$(results.proceed.path)"
+
+    - name: record-skipped
+      runAfter:
+      - check-monorepo-sha
+      when:
+      - input: $(tasks.check-monorepo-sha.results.proceed)
+        operator: in
+        values: ["false"]
+      taskSpec:
+        results:
+        - name: TEST_OUTPUT
+        steps:
+        - name: write-result
+          image: quay.io/konflux-ci/konflux-test:stable
+          script: |
+            #!/bin/bash
+            set -euo pipefail
+            NOTE="Waiting for the Lightspeed agent and handler images from the same Git commit. Deployment and evaluation were skipped."
+            echo "$NOTE"
+            jq -cn --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg note "$NOTE" \
+              '{result:"WARNING",$timestamp,$note,successes:0,failures:0,warnings:1}' \
+              > "$(results.TEST_OUTPUT.path)"
+
+    - name: parse-snapshot
+      runAfter:
+      - check-monorepo-sha
+      when:
+      - input: $(tasks.check-monorepo-sha.results.proceed)
+        operator: in
+        values: ["true"]
+      params:
+      - name: SNAPSHOT
+        value: $(params.SNAPSHOT)
+      taskSpec:
+        params:
+        - name: SNAPSHOT
+          type: string
+        results:
+        - name: agent-image
+        - name: handler-image
+        - name: git-revision
+        steps:
+        - name: extract
+          image: quay.io/konflux-ci/konflux-test:stable
+          env:
+          - name: SNAPSHOT
+            value: $(params.SNAPSHOT)
+          script: |
+            #!/bin/bash
+            set -euo pipefail
+
+            echo "=== Components in snapshot ==="
+            echo "${SNAPSHOT}" | jq -r '.components[] | "\(.name)  \(.containerImage)"'
+            echo "=============================="
+
+            AGENT_IMAGE=$(echo "${SNAPSHOT}" | jq -r \
+              '.components[] | select(.name == "google-lightspeed-agent") | .containerImage')
+            HANDLER_IMAGE=$(echo "${SNAPSHOT}" | jq -r \
+              '.components[] | select(.name == "google-marketplace-handler") | .containerImage')
+            GIT_REV=$(echo "${SNAPSHOT}" | jq -r \
+              '.components[] | select(.name == "google-lightspeed-agent") | .source.git.revision')
+
+            # Both images are required — this is a combined two-component integration test.
+            if [ -z "${AGENT_IMAGE}" ] || [ "${AGENT_IMAGE}" = "null" ]; then
+              echo "ERROR: 'google-lightspeed-agent' component not found in snapshot." >&2
+              echo "This pipeline requires a snapshot that contains both components." >&2
+              echo "This should not happen once check-monorepo-sha has passed — check the Application's component list." >&2
+              exit 1
+            fi
+            if [ -z "${HANDLER_IMAGE}" ] || [ "${HANDLER_IMAGE}" = "null" ]; then
+              echo "ERROR: 'google-marketplace-handler' component not found in snapshot." >&2
+              exit 1
+            fi
+
+            echo "Agent image     : ${AGENT_IMAGE}"
+            echo "Handler image   : ${HANDLER_IMAGE}"
+            echo "Git revision    : ${GIT_REV}"
+
+            echo -n "${AGENT_IMAGE}"   | tee "$(results.agent-image.path)"
+            echo -n "${HANDLER_IMAGE}" | tee "$(results.handler-image.path)"
+            echo -n "${GIT_REV}"       | tee "$(results.git-revision.path)"
+
+    - name: helm-deploy-and-test
+      runAfter:
+      - parse-snapshot
+      when:
+      - input: $(tasks.check-monorepo-sha.results.proceed)
+        operator: in
+        values: ["true"]
+      params:
+      - name: agent-image
+        value: $(tasks.parse-snapshot.results.agent-image)
+      - name: handler-image
+        value: $(tasks.parse-snapshot.results.handler-image)
+      - name: git-revision
+        value: $(tasks.parse-snapshot.results.git-revision)
+      - name: evaluator-image
+        value: $(params.EVALUATOR_IMAGE)
+      - name: mlflow-tracking-uri
+        value: $(params.MLFLOW_TRACKING_URI)
+      - name: mlflow-agent-tracking-uri
+        value: $(params.MLFLOW_AGENT_TRACKING_URI)
+      - name: mlflow-agent-experiment
+        value: $(params.MLFLOW_AGENT_EXPERIMENT)
+      workspaces:
+      - name: source
+        workspace: shared-workspace
+      taskSpec:
+        workspaces:
+        - name: source
+        params:
+        - name: agent-image
+          type: string
+        - name: handler-image
+          type: string
+        - name: git-revision
+          type: string
+        - name: evaluator-image
+          type: string
+        - name: mlflow-tracking-uri
+          type: string
+        - name: mlflow-agent-tracking-uri
+          type: string
+        - name: mlflow-agent-experiment
+          type: string
+        results:
+        - name: agent-endpoint
+          description: Public HTTPS Route URL of the deployed agent (for ABEvalFlow).
+        - name: ui-url
+          description: Public HTTPS Route URL of the standalone UI (for token acquisition).
+        volumes:
+        - name: repo
+          emptyDir: {}
+        - name: urls
+          emptyDir: {}
+        - name: kubeconfig
+          secret:
+            secretName: integration-test-kubeconfig
+            items:
+            - key: kubeconfig
+              path: config
+        - name: helm-values
+          secret:
+            secretName: integration-test-helm-values
+            items:
+            - key: values.yaml
+              path: values.yaml
+        steps:
+        - name: clone
+          image: quay.io/konflux-ci/konflux-test:stable
+          env:
+          - name: GIT_REVISION
+            value: $(params.git-revision)
+          volumeMounts:
+          - name: repo
+            mountPath: /workspace/repo
+          script: |
+            #!/bin/bash
+            set -euo pipefail
+
+            GIT_TERMINAL_PROMPT=0 git clone --no-checkout --single-branch --branch main \
+              https://github.com/RHEcosystemAppEng/google-lightspeed-agent.git /workspace/repo
+            if ! git -C /workspace/repo merge-base --is-ancestor "${GIT_REVISION}" origin/main; then
+              echo "Snapshot commit must be on GitHub main." >&2
+              exit 1
+            fi
+            git -C /workspace/repo checkout --detach "${GIT_REVISION}"
+            echo "Checked out Lightspeed at ${GIT_REVISION}"
+
+        - name: check-connectivity
+          image: quay.io/konflux-ci/konflux-test:stable
+          env:
+          - name: KUBECONFIG
+            value: /tmp/kube/config
+          - name: TEST_NAMESPACE
+            value: lightspeed-agent-dev
+          volumeMounts:
+          - name: kubeconfig
+            mountPath: /tmp/kube
+            readOnly: true
+          script: |
+            #!/bin/bash
+            set -euo pipefail
+            echo "Checking cluster connectivity..."
+            oc get pods -n "${TEST_NAMESPACE}"
+
+        - name: deploy
+          image: quay.io/konflux-ci/konflux-test:stable
+          env:
+          - name: KUBECONFIG
+            value: /tmp/kube/config
+          - name: AGENT_IMAGE
+            value: $(params.agent-image)
+          - name: HANDLER_IMAGE
+            value: $(params.handler-image)
+          - name: EVALUATOR_IMAGE
+            value: $(params.evaluator-image)
+          - name: MLFLOW_TRACKING_URI
+            value: $(params.mlflow-tracking-uri)
+          - name: MLFLOW_AGENT_TRACKING_URI
+            value: $(params.mlflow-agent-tracking-uri)
+          - name: MLFLOW_AGENT_EXPERIMENT
+            value: $(params.mlflow-agent-experiment)
+          - name: TEST_NAMESPACE
+            value: lightspeed-agent-dev
+          - name: DEPLOY_TIMEOUT
+            value: 5m
+          volumeMounts:
+          - name: repo
+            mountPath: /workspace/repo
+            readOnly: true
+          - name: kubeconfig
+            mountPath: /tmp/kube
+            readOnly: true
+          - name: helm-values
+            mountPath: /tmp/helm-values
+            readOnly: true
+          script: |
+            #!/bin/bash
+            set -euo pipefail
+
+            if [[ ! "${EVALUATOR_IMAGE}" =~ @sha256:[0-9a-f]{64}$ ]]; then
+              echo "Set EVALUATOR_IMAGE to the published evaluator image digest." >&2
+              exit 1
+            fi
+            if [[ ! "${MLFLOW_TRACKING_URI}" =~ ^https?://[^/[:space:]@]+(/[^[:space:]@]*)?$ ]]; then
+              echo "Set MLFLOW_TRACKING_URI to the evaluator's MLflow endpoint." >&2
+              exit 1
+            fi
+            AGENT_TRACKING_URI="${MLFLOW_AGENT_TRACKING_URI:-${MLFLOW_TRACKING_URI}}"
+            if [[ ! "${AGENT_TRACKING_URI}" =~ ^https?://[^/[:space:]@]+(/[^[:space:]@]*)?$ ]]; then
+              echo "Set MLFLOW_AGENT_TRACKING_URI to the agent's MLflow endpoint." >&2
+              exit 1
+            fi
+
+            cp /workspace/repo/evals/dataset.json "$(workspaces.source.path)/lightspeed-dataset.json"
+            cp /workspace/repo/scripts/get_ui_token.py "$(workspaces.source.path)/lightspeed-get-ui-token.py"
+
+            HELM_VERSION="v3.16.2"
+            curl -sSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" \
+              | tar -xz -C /tmp linux-amd64/helm
+            export PATH="/tmp/linux-amd64:${PATH}"
+            helm version --short
+
+            parse_image() {
+              local img="$1"
+              if [[ "${img}" == *"@sha256:"* ]]; then
+                echo "${img%%@*}" "${img#*@}"
+              else
+                echo "${img%:*}"  "${img##*:}"
+              fi
+            }
+            read -r AGENT_REPO AGENT_TAG     <<< "$(parse_image "${AGENT_IMAGE}")"
+            read -r HANDLER_REPO HANDLER_TAG <<< "$(parse_image "${HANDLER_IMAGE}")"
+
+            echo "Agent   : ${AGENT_REPO}  ${AGENT_TAG}"
+            echo "Handler : ${HANDLER_REPO}  ${HANDLER_TAG}"
+
+            DEPLOY_ARGS=(
+              lightspeed-agent /workspace/repo/deploy/openshift
+              --namespace "${TEST_NAMESPACE}"
+              --values /tmp/helm-values/values.yaml
+              --set-string "agent.image.repository=${AGENT_REPO}"
+              --set-string "agent.image.tag=${AGENT_TAG}"
+              --set "agent.image.pullPolicy=Always"
+              --set-string "handler.image.repository=${HANDLER_REPO}"
+              --set-string "handler.image.tag=${HANDLER_TAG}"
+              --set "handler.image.pullPolicy=Always"
+              --set "route.enabled=true"
+              --set "standaloneUI.route.enabled=true"
+              --set "mlflow.enabled=true"
+              --set "mlflow.mode=managed"
+              --set-string "mlflow.trackingUri=${AGENT_TRACKING_URI}"
+              --set-string "mlflow.experimentName=${MLFLOW_AGENT_EXPERIMENT}"
+              --set-string "mlflow.experimentId="
+              # Stage validates API writes. Avoid Helm's cross-cluster schema download.
+              --disable-openapi-validation
+              --timeout "${DEPLOY_TIMEOUT}" --wait --atomic
+            )
+
+            AGENT_HOST=$(oc get route lightspeed-agent -n "${TEST_NAMESPACE}" \
+              --ignore-not-found -o jsonpath='{.spec.host}')
+            if [ -n "${AGENT_HOST}" ]; then
+              DEPLOY_ARGS+=(--set-string "agent.providerUrl=https://${AGENT_HOST}")
+            fi
+            helm upgrade --install "${DEPLOY_ARGS[@]}"
+
+            # On a first install OpenShift assigns the Route host during creation.
+            if [ -z "${AGENT_HOST}" ]; then
+              AGENT_HOST=$(oc get route lightspeed-agent -n "${TEST_NAMESPACE}" \
+                -o jsonpath='{.spec.host}')
+              : "${AGENT_HOST:?OpenShift did not assign an agent Route host}"
+              helm upgrade "${DEPLOY_ARGS[@]}" --set-string "agent.providerUrl=https://${AGENT_HOST}"
+            fi
+
+            # Synchronous A2A calls can take longer than the router's default.
+            # Leave room for ABEvalFlow's 180-second client timeout.
+            oc annotate route lightspeed-agent --namespace "${TEST_NAMESPACE}" \
+              haproxy.router.openshift.io/timeout=4m --overwrite
+
+            oc wait pod --all \
+              --for=condition=Ready \
+              --namespace "${TEST_NAMESPACE}" \
+              --timeout="${DEPLOY_TIMEOUT}"
+
+            oc get pods -n "${TEST_NAMESPACE}" -o wide
+
+        - name: smoke-check
+          image: quay.io/konflux-ci/konflux-test:stable
+          env:
+          - name: KUBECONFIG
+            value: /tmp/kube/config
+          - name: TEST_NAMESPACE
+            value: lightspeed-agent-dev
+          volumeMounts:
+          - name: kubeconfig
+            mountPath: /tmp/kube
+            readOnly: true
+          - name: urls
+            mountPath: /urls
+          script: |
+            #!/bin/bash
+            set -euo pipefail
+
+            AGENT_HOST=$(oc get route lightspeed-agent \
+              -n "${TEST_NAMESPACE}" \
+              -o jsonpath='{.spec.host}')
+            AGENT_URL="https://${AGENT_HOST}"
+            echo "Agent route: ${AGENT_URL}"
+
+            UI_HOST=$(oc get route lightspeed-agent-ui \
+              -n "${TEST_NAMESPACE}" \
+              -o jsonpath='{.spec.host}')
+            UI_URL="https://${UI_HOST}"
+            echo "UI route:    ${UI_URL}"
+
+            # Write URLs to shared volume for the playwright step.
+            echo -n "${AGENT_URL}" > /urls/agent-url
+            echo -n "${UI_URL}"    > /urls/ui-url
+
+            # ABEvalFlow evaluate consumes this endpoint (Route URL for local mode).
+            echo -n "${AGENT_URL}" | tee "$(results.agent-endpoint.path)"
+            echo -n "${UI_URL}"    | tee "$(results.ui-url.path)"
+
+            check() {
+              local url="$1"
+              local desc="$2"
+              local status
+              status=$(curl -ksS --connect-timeout 10 --max-time 15 \
+                --retry 3 --retry-all-errors --retry-max-time 45 \
+                -o /dev/null -w "%{http_code}" "${url}")
+              if [ "${status}" = "200" ]; then
+                echo "OK  [${status}] ${url} — ${desc}"
+              else
+                echo "FAIL [${status}] ${url} — ${desc}" >&2
+                return 1
+              fi
+            }
+
+            # /health and /ready run on the probe port (8002), not on the main app
+            # port (8000) that the route exposes — only check endpoints served on 8000.
+            check "${AGENT_URL}/.well-known/agent.json"       "A2A agent card"
+            check "${AGENT_URL}/.well-known/agent-card.json"  "A2A agent card alias"
+
+            echo "Smoke checks passed."
+
+        - name: ui-playwright
+          image: mcr.microsoft.com/playwright:v1.61.1-noble
+          volumeMounts:
+          - name: urls
+            mountPath: /urls
+            readOnly: true
+          script: |
+            #!/bin/bash
+            set -euo pipefail
+
+            UI_URL=$(cat /urls/ui-url)
+            echo "Running Playwright check against: ${UI_URL}"
+
+            # Browsers are pre-installed in the image at /ms-playwright/.
+            # Only the npm package itself needs installing.
+            WORK_DIR=$(mktemp -d)
+            cd "${WORK_DIR}"
+            PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install playwright@1.61.1 --silent
+
+            node - <<'PLAYWRIGHT'
+            const { chromium } = require('playwright');
+
+            (async () => {
+              const url = require('fs').readFileSync('/urls/ui-url', 'utf8').trim();
+              const browser = await chromium.launch({
+                args: ['--no-sandbox', '--disable-setuid-sandbox'],
+              });
+              const page = await browser.newPage({ ignoreHTTPSErrors: true });
+
+              console.log(`Navigating to ${url}`);
+              const response = await page.goto(url, {
+                waitUntil: 'domcontentloaded',
+                timeout: 30000,
+              });
+
+              const status = response.status();
+              if (status < 200 || status >= 400) {
+                console.error(`FAIL: HTTP ${status}`);
+                await browser.close();
+                process.exit(1);
+              }
+              console.log(`OK: HTTP ${status}`);
+
+              // Wait for the React root or any meaningful element to appear.
+              await page.waitForSelector('body', { timeout: 15000 });
+              const bodyHTML = await page.evaluate(() => document.body.innerHTML);
+              if (!bodyHTML || bodyHTML.trim().length < 50) {
+                console.error('FAIL: page body appears empty after load');
+                await browser.close();
+                process.exit(1);
+              }
+
+              const title = await page.title();
+              console.log(`OK: page title = "${title}", body length = ${bodyHTML.length} chars`);
+
+              await browser.close();
+              console.log('Playwright check passed.');
+            })().catch(err => {
+              console.error('FAIL:', err.message);
+              process.exit(1);
+            });
+            PLAYWRIGHT
+
+
+    - name: get-ui-token
+      runAfter: [helm-deploy-and-test]
+      when:
+      - input: $(tasks.check-monorepo-sha.results.proceed)
+        operator: in
+        values: ["true"]
+      params:
+      - name: ui-url
+        value: $(tasks.helm-deploy-and-test.results.ui-url)
+      workspaces:
+      - name: source
+        workspace: shared-workspace
+      taskSpec:
+        params:
+        - name: ui-url
+          type: string
+        workspaces:
+        - name: source
+        results:
+        - name: token-path
+          description: Workspace-relative path to the access token file.
+        volumes:
+        - name: evaluation-ca
+          configMap:
+            name: integration-test-eval-ca
+            optional: true
+        steps:
+        - name: acquire-token
+          image: mcr.microsoft.com/playwright:v1.61.1-noble
+          env:
+          - name: UI_URL
+            value: $(params.ui-url)
+          - name: RH_SSO_USERNAME
+            valueFrom:
+              secretKeyRef:
+                name: rh-sso-credentials
+                key: username
+          - name: RH_SSO_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: rh-sso-credentials
+                key: password
+          - name: PLAYWRIGHT_BROWSERS_PATH
+            value: /ms-playwright
+          - name: PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD
+            value: "1"
+          - name: HOME
+            value: /tmp
+          volumeMounts:
+          - name: evaluation-ca
+            mountPath: /etc/evaluation-ca
+            readOnly: true
+          workingDir: /tmp
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+
+            if ! command -v pip3 >/dev/null; then
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y -qq python3-pip >/dev/null
+            fi
+
+            python3 -m pip install --quiet --no-cache-dir --break-system-packages \
+              'PyJWT[crypto]>=2.13.0' 'cryptography>=42' 'playwright==1.61.0' 2>&1 | tail -8
+
+            if [ -s /etc/evaluation-ca/ca-bundle.crt ]; then
+              export REQUESTS_CA_BUNDLE=/etc/evaluation-ca/ca-bundle.crt
+            fi
+
+            TOKEN_FILENAME=agent-auth-token
+            OUT="$(workspaces.source.path)/${TOKEN_FILENAME}"
+            umask 077
+            python3 "$(workspaces.source.path)/lightspeed-get-ui-token.py" \
+              --ui-url "${UI_URL:?Missing UI Route}" --output-file "${OUT}" > /dev/null
+            test -s "${OUT}"
+            printf '%s' "${TOKEN_FILENAME}" > "$(results.token-path.path)"
+            echo "A2A token acquired."
+
+    - name: evaluate
+      timeout: "2h"
+      when:
+      - input: $(tasks.check-monorepo-sha.results.proceed)
+        operator: in
+        values: ["true"]
+      params:
+      - name: image
+        value: $(params.EVALUATOR_IMAGE)
+      - name: agent-url
+        value: $(tasks.helm-deploy-and-test.results.agent-endpoint)
+      - name: token-path
+        value: $(tasks.get-ui-token.results.token-path)
+      - name: mlflow-tracking-uri
+        value: $(params.MLFLOW_TRACKING_URI)
+      - name: agent-experiment
+        value: $(params.MLFLOW_AGENT_EXPERIMENT)
+      - name: eval-experiment
+        value: $(params.MLFLOW_EVAL_EXPERIMENT)
+      - name: judge-provider
+        value: $(params.JUDGE_PROVIDER)
+      - name: judge-url
+        value: $(params.JUDGE_URL)
+      - name: judge-model
+        value: $(params.JUDGE_MODEL)
+      - name: judge-reasoning-effort
+        value: $(params.JUDGE_REASONING_EFFORT)
+      - name: judge-stream
+        value: $(params.JUDGE_STREAM)
+      - name: judge-secret
+        value: $(params.JUDGE_SECRET)
+      - name: judge-secret-key
+        value: $(params.JUDGE_SECRET_KEY)
+      - name: dataset
+        value: $(params.DATASET)
+      - name: case-id
+        value: $(params.CASE_ID)
+      workspaces:
+      - name: source
+        workspace: shared-workspace
+      taskSpec:
+        workspaces:
+        - name: source
+        params:
+        - name: image
+          type: string
+        - name: agent-url
+          type: string
+        - name: token-path
+          type: string
+        - name: mlflow-tracking-uri
+          type: string
+        - name: agent-experiment
+          type: string
+        - name: eval-experiment
+          type: string
+        - name: judge-provider
+          type: string
+        - name: judge-url
+          type: string
+        - name: judge-model
+          type: string
+        - name: judge-reasoning-effort
+          type: string
+        - name: judge-stream
+          type: string
+        - name: judge-secret
+          type: string
+        - name: judge-secret-key
+          type: string
+        - name: dataset
+          type: string
+        - name: case-id
+          type: string
+        results:
+        - name: mlflow-run-id
+          description: MLflow evaluation run ID, empty if evaluation failed before creating a run.
+        - name: TEST_OUTPUT
+          description: Konflux summary of evaluator execution.
+        volumes:
+        - name: evaluation-ca
+          configMap:
+            name: integration-test-eval-ca
+            optional: true
+        steps:
+        - name: run-abeval
+          image: $(params.image)
+          env:
+          - name: AGENT_URL
+            value: $(params.agent-url)
+          - name: TOKEN_PATH
+            value: $(params.token-path)
+          - name: MLFLOW_TRACKING_URI
+            value: $(params.mlflow-tracking-uri)
+          - name: AGENT_EXPERIMENT
+            value: $(params.agent-experiment)
+          - name: EVAL_EXPERIMENT
+            value: $(params.eval-experiment)
+          - name: JUDGE_PROVIDER
+            value: $(params.judge-provider)
+          - name: JUDGE_URL
+            value: $(params.judge-url)
+          - name: JUDGE_MODEL
+            value: $(params.judge-model)
+          - name: JUDGE_REASONING_EFFORT
+            value: $(params.judge-reasoning-effort)
+          - name: JUDGE_STREAM
+            value: $(params.judge-stream)
+          - name: JUDGE_API_KEY
+            valueFrom:
+              secretKeyRef:
+                name: $(params.judge-secret)
+                key: $(params.judge-secret-key)
+          - name: MLFLOW_TRACKING_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: integration-test-mlflow-credentials
+                key: token
+                optional: true
+          - name: DATASET
+            value: $(params.dataset)
+          - name: CASE_ID
+            value: $(params.case-id)
+          volumeMounts:
+          - name: evaluation-ca
+            mountPath: /etc/evaluation-ca
+            readOnly: true
+          script: |
+            #!/bin/bash
+            set -euo pipefail
+
+            SOURCE="$(workspaces.source.path)"
+            TOKEN_FILE="${SOURCE}/${TOKEN_PATH}"
+            RUN_ID_FILE="$(results.mlflow-run-id.path)"
+            trap 'rm -f -- "${TOKEN_FILE}"' EXIT
+            : > "${RUN_ID_FILE}"
+
+            if [ -s /etc/evaluation-ca/ca-bundle.crt ]; then
+              export REQUESTS_CA_BUNDLE=/etc/evaluation-ca/ca-bundle.crt
+            fi
+
+            case "${DATASET}" in
+              stock) DATASET_FILE="${SOURCE}/lightspeed-dataset.json" ;;
+              legacy) DATASET_FILE="/opt/abeval-datasets/legacy.json" ;;
+              *) echo "DATASET must be stock or legacy." >&2; exit 1 ;;
+            esac
+            ARGS=(
+              --dataset "${DATASET_FILE}"
+              --agent-url "${AGENT_URL}"
+              --token-file "${TOKEN_FILE}"
+              --agent-experiment "${AGENT_EXPERIMENT}"
+              --experiment "${EVAL_EXPERIMENT}"
+              --judge-provider "${JUDGE_PROVIDER}"
+              --judge-url "${JUDGE_URL}"
+              --judge-model "${JUDGE_MODEL}"
+              --run-id-file "${RUN_ID_FILE}"
+            )
+            if [ -n "${CASE_ID}" ]; then
+              ARGS+=(--case-id "${CASE_ID}")
+            fi
+            case "${JUDGE_PROVIDER}" in
+              anthropic)
+                export ANTHROPIC_API_KEY="${JUDGE_API_KEY}"
+                if [ -n "${JUDGE_REASONING_EFFORT}" ]; then
+                  ARGS+=(--judge-reasoning-effort "${JUDGE_REASONING_EFFORT}")
+                fi
+                case "${JUDGE_STREAM}" in
+                  true) ARGS+=(--judge-stream) ;;
+                  false) ARGS+=(--no-judge-stream) ;;
+                  *) echo "JUDGE_STREAM must be true or false." >&2; exit 1 ;;
+                esac
+                ;;
+              litellm) export OPENAI_API_KEY="${JUDGE_API_KEY}" ;;
+              *) echo "JUDGE_PROVIDER must be anthropic or litellm." >&2; exit 1 ;;
+            esac
+            unset JUDGE_API_KEY
+
+            if abeval evaluate "${ARGS[@]}" && [ -s "${RUN_ID_FILE}" ]; then
+              RESULT=SUCCESS
+              SUCCESSES=1
+              FAILURES=0
+            else
+              RESULT=FAILURE
+              SUCCESSES=0
+              FAILURES=1
+            fi
+            printf '{"result":"%s","timestamp":"%s","successes":%s,"failures":%s,"warnings":0}' \
+              "${RESULT}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${SUCCESSES}" "${FAILURES}" \
+              > "$(results.TEST_OUTPUT.path)"
+
+  workspaces:
+  - name: shared-workspace
+    volumeClaimTemplate:
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi

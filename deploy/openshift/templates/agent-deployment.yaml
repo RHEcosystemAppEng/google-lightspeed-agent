@@ -30,7 +30,7 @@ spec:
         # Lightspeed Agent
         # ===================================================================
         - name: lightspeed-agent
-          image: {{ printf "%s:%s" .Values.agent.image.repository .Values.agent.image.tag }}
+          image: {{ include "lightspeed-agent.image" .Values.agent.image }}
           imagePullPolicy: {{ .Values.agent.image.pullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false

@@ -27,7 +27,7 @@ spec:
         runAsNonRoot: true
       containers:
         - name: marketplace-handler
-          image: {{ printf "%s:%s" .Values.handler.image.repository .Values.handler.image.tag }}
+          image: {{ include "lightspeed-agent.image" .Values.handler.image }}
           imagePullPolicy: {{ .Values.handler.image.pullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false
