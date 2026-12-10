@@ -90,7 +90,8 @@ log_warn "This will delete the following resources from project: $PROJECT_ID"
 echo ""
 echo "  - Cloud Run services: $SERVICE_NAME, $HANDLER_SERVICE_NAME"
 echo "  - Load balancer resources (if any): forwarding rules, HTTPS proxies,"
-echo "    URL maps, SSL certs, backend services, NEGs, static IPs, Cloud Armor policies"
+echo "    URL maps, SSL certs, SSL policies, backend services, NEGs, static IPs,"
+echo "    Cloud Armor policies"
 echo "  - Pub/Sub topic: $PUBSUB_TOPIC"
 echo "  - Pub/Sub subscription: $PUBSUB_SUBSCRIPTION"
 echo "  - Secrets: redhat-sso-client-id, redhat-sso-client-secret, database-url,"
@@ -186,6 +187,9 @@ cleanup_service_lb() {
 log_info "Cleaning up load balancer resources (if any)..."
 cleanup_service_lb "agent"
 cleanup_service_lb "handler"
+
+# Shared SSL policy (attached to both HTTPS proxies) — delete after the proxies
+gcloud compute ssl-policies delete "${LB_NAME}-ssl-policy" --project="$PROJECT_ID" --quiet 2>/dev/null || true
 
 # =============================================================================
 # Step 3: Delete Pub/Sub Resources

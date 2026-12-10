@@ -105,8 +105,8 @@ graph TB
 
 | Port | Protocol | Component | Direction | Purpose |
 |------|----------|-----------|-----------|---------|
-| **443** | HTTPS | Agent GCLB (optional) | **Ingress** | SSL termination, Cloud Armor WAF → forwards to Agent :8000 |
-| **443** | HTTPS | Handler GCLB (optional) | **Ingress** | SSL termination, Cloud Armor WAF → forwards to Handler :8001 |
+| **443** | HTTPS | Agent GCLB (optional) | **Ingress** | TLS 1.2+ SSL termination, Cloud Armor WAF → forwards to Agent :8000 |
+| **443** | HTTPS | Handler GCLB (optional) | **Ingress** | TLS 1.2+ SSL termination, Cloud Armor WAF → forwards to Handler :8001 |
 | **8000** | HTTP/S | Agent Service | **Ingress** | A2A JSON-RPC, AgentCard, service-control admin |
 | **8001** | HTTP/S | Marketplace Handler | **Ingress** | DCR registration, Pub/Sub provisioning events |
 | **8002** | HTTP | Agent Probe Server | **Ingress** | Agent health (`/health`) and readiness (`/ready`) probes |

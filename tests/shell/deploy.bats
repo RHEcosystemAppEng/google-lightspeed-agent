@@ -211,6 +211,82 @@ teardown() {
     grep -q "internal-and-cloud-load-balancing" "$GCLOUD_LOG_FILE"
 }
 
+@test "setup_service_lb attaches SSL policy to existing HTTPS proxy" {
+    export ENABLE_LB_AGENT="true"
+    export AGENT_DOMAIN_NAME="agent.example.com"
+    source_deploy
+
+    run setup_service_lb "agent" "lightspeed-agent" "agent.example.com" "false" "1"
+    [[ "$status" -eq 0 ]]
+
+    # Existing proxies get the policy re-asserted via update
+    grep -q "gcloud compute target-https-proxies update lightspeed-lb-agent-https-proxy" "$GCLOUD_LOG_FILE"
+    grep -q -- "--ssl-policy=lightspeed-lb-ssl-policy" "$GCLOUD_LOG_FILE"
+
+    # Policy settings are reconciled on every deploy (scripts are source of truth)
+    grep -q "gcloud compute ssl-policies update lightspeed-lb-ssl-policy" "$GCLOUD_LOG_FILE"
+    grep -q -- "--profile=RESTRICTED" "$GCLOUD_LOG_FILE"
+    grep -q -- "--min-tls-version=1.2" "$GCLOUD_LOG_FILE"
+}
+
+@test "dry-run setup_service_lb creates SSL policy with TLS 1.2 minimum" {
+    export ENABLE_LB_AGENT="true"
+    export AGENT_DOMAIN_NAME="agent.example.com"
+    source_deploy --dry-run
+
+    run setup_service_lb "agent" "lightspeed-agent" "agent.example.com" "false" "1"
+    [[ "$status" -eq 0 ]]
+    [[ "$output" == *"[DRY-RUN] gcloud compute ssl-policies create"* ]]
+    [[ "$output" == *"--min-tls-version=1.2"* ]]
+    [[ "$output" == *"--profile=RESTRICTED"* ]]
+    # Proxy creation includes the SSL policy
+    [[ "$output" == *"[DRY-RUN] gcloud compute target-https-proxies create"* ]]
+    [[ "$output" == *"--ssl-policy=lightspeed-lb-ssl-policy"* ]]
+}
+
+@test "cert_entry_covers matches exact names and single-label wildcards" {
+    source_deploy
+
+    # Exact match covers
+    run cert_entry_covers "lightspeed.example.com" "lightspeed.example.com"
+    [[ "$status" -eq 0 ]]
+
+    # Single-label wildcard covers the subdomain
+    run cert_entry_covers "*.gemini-enterprise.agents.redhat.com" "lightspeed.gemini-enterprise.agents.redhat.com"
+    [[ "$status" -eq 0 ]]
+
+    # Multi-level subdomain is NOT covered by a higher-level wildcard
+    run cert_entry_covers "*.agents.redhat.com" "lightspeed.gemini-enterprise.agents.redhat.com"
+    [[ "$status" -ne 0 ]]
+
+    # Different exact name does not cover
+    run cert_entry_covers "dcr.example.com" "agent.example.com"
+    [[ "$status" -ne 0 ]]
+}
+
+@test "warn_if_cert_mismatch warns when certificate does not cover domain" {
+    export ENABLE_LB_AGENT="true"
+    export AGENT_DOMAIN_NAME="lightspeed.gemini-enterprise.agents.redhat.com"
+    source_deploy
+    # Mock returns this value for --format queries (e.g. managed.domains)
+    export MOCK_GCLOUD_FORMAT_VALUE="*.agents.redhat.com"
+
+    run warn_if_cert_mismatch "lightspeed-lb-agent-cert" "$AGENT_DOMAIN_NAME" "lightspeed-lb-agent-https-proxy"
+    [[ "$status" -eq 0 ]]
+    [[ "$output" == *"does not cover"* ]]
+}
+
+@test "warn_if_cert_mismatch stays silent when certificate covers domain" {
+    export ENABLE_LB_AGENT="true"
+    export AGENT_DOMAIN_NAME="lightspeed.gemini-enterprise.agents.redhat.com"
+    source_deploy
+    export MOCK_GCLOUD_FORMAT_VALUE="lightspeed.gemini-enterprise.agents.redhat.com"
+
+    run warn_if_cert_mismatch "lightspeed-lb-agent-cert" "$AGENT_DOMAIN_NAME" "lightspeed-lb-agent-https-proxy"
+    [[ "$status" -eq 0 ]]
+    [[ "$output" != *"does not cover"* ]]
+}
+
 # ===========================================================================
 # Dry-run with LB and pubsub
 # ===========================================================================
