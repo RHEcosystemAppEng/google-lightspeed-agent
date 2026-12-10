@@ -199,6 +199,7 @@ anyio==4.14.2 \
     # via
     #   google-genai
     #   httpx
+    #   litellm
     #   mcp
     #   openai
     #   sse-starlette
@@ -279,13 +280,13 @@ authlib==1.9.1 \
     # via
     #   lightspeed-agent (pyproject.toml)
     #   google-adk
-boto3==1.43.87 \
-    --hash=sha256:671cf88a353f887774603980898bc34249d05a994e1c5e24aba4f4e1bbef0951 \
-    --hash=sha256:8d9521c7c292194b8ce9fb61043d52e45cdba29b5f690981f3eb5e75103ba57d
+boto3==1.44.21 \
+    --hash=sha256:4fd91567b81c77f45ef55843998a1f8a9afe1cd76b5696564911ad8ef7917803 \
+    --hash=sha256:a205e807ca85035f6984b2b10da71085e8bb0f7641e849f496bcddff9a3232a2
     # via litellm
-botocore==1.43.122 \
-    --hash=sha256:2fc53b68b35314b1738cad46e6170d0556496863913451428fc3afccb8c7fa95 \
-    --hash=sha256:668e608edf8847fc4c3c6b38688e183c3bcf19b8a1f7f58d33c03a6f3039bd49
+botocore==1.44.21 \
+    --hash=sha256:34ec56405f4fc3a55c26062c3cdf15dcd93b54e9fdceccbe44637560a66ae984 \
+    --hash=sha256:fef991323c5a2eb9beb64fbb90e955464596ff697aa5271edaa93e243139c354
     # via
     #   lightspeed-agent (pyproject.toml)
     #   boto3
@@ -297,6 +298,7 @@ certifi==2026.10.19 \
     #   lightspeed-agent (pyproject.toml)
     #   httpcore
     #   httpx
+    #   litellm
     #   requests
 cffi==2.0.0 \
     --hash=sha256:00bdf7acc5f795150faa6957054fbbca2439db2f775ce831222b66f192f03beb \
@@ -677,6 +679,7 @@ filelock==4.3.0 \
     # via
     #   lightspeed-agent (pyproject.toml)
     #   huggingface-hub
+    #   litellm
 frozenlist==1.8.0 \
     --hash=sha256:0325024fe97f94c41c08872db482cf8ac4800d80e79222c6b0b7b162d5b13686 \
     --hash=sha256:032efa2674356903cd0261c4317a561a6850f3ac864a63fc1583147fb05a79b0 \
@@ -1074,7 +1077,9 @@ httpx-sse==0.4.3 \
 huggingface-hub==1.17.0 \
     --hash=sha256:3b8156d23118e87f6a587648bfbc04f04a12a757ccb4ed298b35c4ae638bf24c \
     --hash=sha256:fad842b6763ef70ebc3919665b1b9273645203185400a7d6c5eddc2323cc3435
-    # via tokenizers
+    # via
+    #   litellm
+    #   tokenizers
 hyperframe==6.1.0 \
     --hash=sha256:b03380493a519fce58ea5af42e4a42317bf9bd425596f7a0835ffce80f1a42e5 \
     --hash=sha256:f630908a00854a7adeabd6382b43923a4c4cd4b821fcb527e6ab9e15382a3b08
@@ -1229,15 +1234,15 @@ jsonschema-specifications==2025.9.1 \
     --hash=sha256:98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe \
     --hash=sha256:b540987f239e745613c7a9176f3edb72b832a4ac465cf02712288397832b5e8d
     # via jsonschema
-litellm==1.103.1 \
-    --hash=sha256:78d92d1e268fa23410a612fabe3970863b78efb9582c24a503a19d84aeed5155 \
-    --hash=sha256:11754ba4140a666004736917eef50c515a2f6b7326278e3c6a38eeca0b4e9b90 \
-    --hash=sha256:3bd0cd42b6a86afde709d3e39716b546d4e2dbcbdddd88cc40d0894ef8513bb6 \
-    --hash=sha256:3b3edc76f222153b46ebf50586009c6c23c9c5205efc2de19630a0561a144d95 \
-    --hash=sha256:20bfc551459c3bd6bfc05f20bc5073963d06fe08db4596c922594d766bf23db4 \
-    --hash=sha256:a8d5a89228884fdb59d89cbf8d53c59d7aa1be33de3e9ac170258d49f90c2000 \
-    --hash=sha256:133523f23f4ef9aa9fd925d4e9a56aab55cb8a3ad76fd69eecd6e990cbe5ef70 \
-    --hash=sha256:6138d09d1c6bdb2cb9aa2198a0aa0f248eb0b5d9fb10acf06cbff8716e3106c1
+litellm==1.113.0 \
+    --hash=sha256:14f95ab8ac8e11cb511401154a5d9d3ddf6be09ff047af897db5d7b5d390bdac \
+    --hash=sha256:312a47ebd2e7038cc251f10449d030d32a0976f0ddd9055755a19c1af86e7b6d \
+    --hash=sha256:3195f69537dcb7fdd435b2ece9406de8a735c83e3df8b15df79d39b1e488d71e \
+    --hash=sha256:6c7ca41a51a62aaebf0c5fdc5da310a63e78ca980e70092569276aec8b7e43f9 \
+    --hash=sha256:819421724ad14699a2a9040c82dd7917e664b3ee7ca486537a9c774d96d574ee \
+    --hash=sha256:86d77d2d1b13af6fff5621782e4c4c4f80cd8c94f7af73432bdae27e9f8495dc \
+    --hash=sha256:9aba124e683b4f8a9466cfad2b65ccd4dd24b7459d95d7e2ee27a7ecd4d804dc \
+    --hash=sha256:9dccd9303230ebd409d94182ef2e71d5ec77d47c45e0726ef9aefdbaba54845c
     # via lightspeed-agent (pyproject.toml)
 markdown-it-py==4.2.0 \
     --hash=sha256:04a21681d6fbb623de53f6f364d352309d4094dd4194040a10fd51833e418d49 \
@@ -1637,6 +1642,7 @@ packaging==26.2 \
     # via
     #   google-adk
     #   huggingface-hub
+    #   litellm
     #   opentelemetry-instrumentation
 prometheus-client==0.25.0 \
     --hash=sha256:5e373b75c31afb3c86f1a52fa1ad470c9aace18082d39ec0d2f918d11cc9ba28 \
@@ -2127,6 +2133,7 @@ pyyaml==6.0.3 \
     # via
     #   google-adk
     #   huggingface-hub
+    #   litellm
 redis==8.1.0 \
     --hash=sha256:6e1a19beef9225c83efd689c7e6b7da2d5215b1f42cd13b7fc3714d0a09c7b25 \
     --hash=sha256:a4fe1aac3d3b3cc791d4b3d5931c5a956045dc951ee74d1c913ee3ac4d2ee9fb
@@ -2603,6 +2610,7 @@ typing-extensions==4.15.0 \
     #   google-genai
     #   grpcio
     #   huggingface-hub
+    #   litellm
     #   mcp
     #   openai
     #   opentelemetry-api
