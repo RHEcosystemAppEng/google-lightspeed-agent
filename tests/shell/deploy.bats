@@ -222,6 +222,11 @@ teardown() {
     # Existing proxies get the policy re-asserted via update
     grep -q "gcloud compute target-https-proxies update lightspeed-lb-agent-https-proxy" "$GCLOUD_LOG_FILE"
     grep -q -- "--ssl-policy=lightspeed-lb-ssl-policy" "$GCLOUD_LOG_FILE"
+
+    # Policy settings are reconciled on every deploy (scripts are source of truth)
+    grep -q "gcloud compute ssl-policies update lightspeed-lb-ssl-policy" "$GCLOUD_LOG_FILE"
+    grep -q -- "--profile=RESTRICTED" "$GCLOUD_LOG_FILE"
+    grep -q -- "--min-tls-version=1.2" "$GCLOUD_LOG_FILE"
 }
 
 @test "dry-run setup_service_lb creates SSL policy with TLS 1.2 minimum" {
@@ -233,7 +238,7 @@ teardown() {
     [[ "$status" -eq 0 ]]
     [[ "$output" == *"[DRY-RUN] gcloud compute ssl-policies create"* ]]
     [[ "$output" == *"--min-tls-version=1.2"* ]]
-    [[ "$output" == *"--profile=MODERN"* ]]
+    [[ "$output" == *"--profile=RESTRICTED"* ]]
     # Proxy creation includes the SSL policy
     [[ "$output" == *"[DRY-RUN] gcloud compute target-https-proxies create"* ]]
     [[ "$output" == *"--ssl-policy=lightspeed-lb-ssl-policy"* ]]

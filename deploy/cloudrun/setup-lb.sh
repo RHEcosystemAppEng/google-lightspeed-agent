@@ -5,7 +5,7 @@
 # Creates a full Google Cloud Load Balancer stack for a single Cloud Run
 # service: static IP, SSL cert, serverless NEG, backend service, optional
 # Cloud Armor WAF, URL map, HTTPS proxy, forwarding rule, and ingress update.
-# Both services share an SSL policy enforcing TLS 1.2+ with modern cipher
+# Both services share an SSL policy enforcing TLS 1.2+ with strong cipher
 # suites (see SSL_POLICY_NAME below).
 #
 # All commands are idempotent (check existence before creation).
@@ -63,7 +63,7 @@ cert_entry_covers() {
 }
 
 # Warn when an existing SSL certificate does not cover the service hostname.
-# External scans (e.g. Black Kite) flag hostname/certificate mismatches caused
+# External scans flag hostname/certificate mismatches caused
 # by wildcard certificates that do not cover multi-level subdomains.
 verify_cert_covers_domain() {
     local cert_domains cert_sans cert_names entry covered="false"
@@ -89,10 +89,15 @@ verify_cert_covers_domain() {
         echo "  A wildcard certificate matches only one label: '*.agents.redhat.com'"
         echo "  does NOT cover multi-level subdomains like '$DOMAIN_NAME'."
         echo "  External security scans flag this hostname/certificate mismatch."
-        echo "  To fix, create a certificate for the exact hostname and attach it:"
-        echo "    gcloud compute ssl-certificates create ${CERT_NAME}-v2 --domains=$DOMAIN_NAME --global --project=$PROJECT_ID"
-        echo "    # wait for managed.status=ACTIVE, then:"
-        echo "    gcloud compute target-https-proxies update $PROXY_NAME --ssl-certificates=${CERT_NAME}-v2 --global --project=$PROJECT_ID"
+        echo "  To fix, create a certificate for the exact hostname and swap it in:"
+        echo "    1) gcloud compute ssl-certificates create ${CERT_NAME}-v2 --domains=$DOMAIN_NAME --global --project=$PROJECT_ID"
+        echo "    2) Attach it ALONGSIDE the current cert (Google-managed certs only"
+        echo "       provision while referenced by a proxy, and --ssl-certificates"
+        echo "       replaces the whole list):"
+        echo "       gcloud compute target-https-proxies update $PROXY_NAME --ssl-certificates=$CERT_NAME,${CERT_NAME}-v2 --global --project=$PROJECT_ID"
+        echo "    3) Wait for managed.status=ACTIVE:"
+        echo "       gcloud compute ssl-certificates describe ${CERT_NAME}-v2 --global --project=$PROJECT_ID --format='value(managed.status)'"
+        echo "    4) gcloud compute target-https-proxies update $PROXY_NAME --ssl-certificates=${CERT_NAME}-v2 --global --project=$PROJECT_ID"
     fi
 }
 
@@ -110,18 +115,40 @@ fi
 # Without an explicit policy GCLB uses the Google Cloud default: minimum
 # TLS 1.0 with the broad COMPATIBLE cipher profile, which external security
 # scans flag for deprecated protocols and weak cipher suites.
-# MODERN allows only forward-secret AEAD suites (ECDHE + AES-GCM /
-# ChaCha20-Poly1305); TLS 1.3 suites are always enabled on GCLB.
+# RESTRICTED allows only the ECDHE AES-GCM suites for TLS 1.2 — no CBC or
+# SHA-1 MAC suites, which scanners still flag (the MODERN profile keeps
+# some ECDHE-CBC suites and is therefore not used). TLS 1.3 cipher suites
+# are always enabled on GCLB regardless of profile.
 if ! gcloud compute ssl-policies describe "$SSL_POLICY_NAME" \
     --project="$PROJECT_ID" &>/dev/null; then
-    gcloud compute ssl-policies create "$SSL_POLICY_NAME" \
-        --profile=MODERN \
+    # setup-lb-agent and setup-lb-handler run in parallel in Cloud Build
+    # and both create this shared policy on first deploy — tolerate losing
+    # the create race to the other step.
+    if ! gcloud compute ssl-policies create "$SSL_POLICY_NAME" \
+        --profile=RESTRICTED \
         --min-tls-version=1.2 \
-        --project="$PROJECT_ID"
-    echo "SSL policy '$SSL_POLICY_NAME' created (TLS 1.2+, MODERN cipher profile)."
+        --project="$PROJECT_ID"; then
+        gcloud compute ssl-policies describe "$SSL_POLICY_NAME" \
+            --project="$PROJECT_ID" &>/dev/null || {
+            echo "ERROR: failed to create SSL policy '$SSL_POLICY_NAME'."
+            exit 1
+        }
+        echo "SSL policy '$SSL_POLICY_NAME' created concurrently — continuing."
+    else
+        echo "SSL policy '$SSL_POLICY_NAME' created (TLS 1.2+, RESTRICTED cipher profile)."
+    fi
 else
     echo "SSL policy '$SSL_POLICY_NAME' already exists."
 fi
+
+# Reconcile the policy settings on every run — the deployment scripts are
+# the source of truth, so out-of-band profile or minimum TLS version
+# changes are reverted on the next deployment.
+gcloud compute ssl-policies update "$SSL_POLICY_NAME" \
+    --profile=RESTRICTED \
+    --min-tls-version=1.2 \
+    --project="$PROJECT_ID"
+echo "SSL policy '$SSL_POLICY_NAME' reconciled (RESTRICTED profile, min TLS 1.2)."
 
 # Google-managed SSL certificate
 if ! gcloud compute ssl-certificates describe "$CERT_NAME" \

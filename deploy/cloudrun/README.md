@@ -132,7 +132,7 @@ Both are created automatically by `setup.sh`. The Pub/Sub Invoker SA is only cre
 
 ## Load Balancer (Optional)
 
-The deployment scripts can create **independent per-service Google Cloud Load Balancers (GCLB)** — one for the agent and one for the marketplace handler. Each LB is fully self-contained with its own static IP, SSL certificate, Cloud Armor policy, and domain; both HTTPS proxies share a common TLS security policy enforcing TLS 1.2+ with modern cipher suites (see [TLS Security Policy](#tls-security-policy)). This is optional — without LBs, services are accessed directly via their Cloud Run URLs.
+The deployment scripts can create **independent per-service Google Cloud Load Balancers (GCLB)** — one for the agent and one for the marketplace handler. Each LB is fully self-contained with its own static IP, SSL certificate, Cloud Armor policy, and domain; both HTTPS proxies share a common TLS security policy enforcing TLS 1.2+ with strong cipher suites (see [TLS Security Policy](#tls-security-policy)). This is optional — without LBs, services are accessed directly via their Cloud Run URLs.
 
 ### What GCLB Provides
 
@@ -195,7 +195,7 @@ Each enabled LB creates the following resources (all prefixed with `LB_NAME` and
 
 | Resource | Name | Description |
 |----------|------|-------------|
-| SSL policy | `{LB_NAME}-ssl-policy` | TLS policy enforcing TLS 1.2+ with modern cipher suites, attached to both HTTPS proxies (see [TLS Security Policy](#tls-security-policy)) |
+| SSL policy | `{LB_NAME}-ssl-policy` | TLS policy enforcing TLS 1.2+ with strong cipher suites, attached to both HTTPS proxies (see [TLS Security Policy](#tls-security-policy)) |
 
 ### Configuration
 
@@ -264,19 +264,52 @@ gcloud compute ssl-certificates describe ${LB_NAME:-lightspeed-lb}-handler-cert 
 
 Each certificate goes through these states: `PROVISIONING` → `ACTIVE`. HTTPS traffic will not work for a service until its certificate reaches `ACTIVE` status.
 
-> **Important:** Each certificate is created for the **exact** hostname (`--domains=$DOMAIN_NAME`). Do not replace it with a higher-level wildcard certificate: a wildcard like `*.agents.redhat.com` matches only **one** label (`foo.agents.redhat.com`) and does **not** cover multi-level subdomains such as `lightspeed.gemini-enterprise.agents.redhat.com`. External scans (e.g. Black Kite) flag the resulting hostname/certificate mismatch. If you need a wildcard, use the parent of the exact hostname (e.g. `*.gemini-enterprise.agents.redhat.com`). The deploy scripts warn when an existing certificate does not cover the configured domain.
+> **Important:** Each certificate is created for the **exact** hostname (`--domains=$DOMAIN_NAME`). Do not replace it with a higher-level wildcard certificate: a wildcard like `*.agents.redhat.com` matches only **one** label (`foo.agents.redhat.com`) and does **not** cover multi-level subdomains such as `lightspeed.gemini-enterprise.agents.redhat.com`. External scans flag the resulting hostname/certificate mismatch. If you need a wildcard, use the parent of the exact hostname (e.g. `*.gemini-enterprise.agents.redhat.com`). The deploy scripts warn when an existing certificate does not cover the configured domain.
+
+#### Replacing a mismatched certificate
+
+To swap the certificate on a live proxy with zero downtime, the proxy must reference **both** certificates while the new one provisions — Google-managed certificates only leave `PROVISIONING` once a target proxy references them (and the domain resolves to the load balancer IP, which is already the case for a running deployment):
+
+```bash
+# 1. Create the replacement certificate for the exact hostname
+gcloud compute ssl-certificates create ${LB_NAME:-lightspeed-lb}-agent-cert-v2 \
+  --domains=agent.example.com --global --project=$GOOGLE_CLOUD_PROJECT
+
+# 2. Attach it ALONGSIDE the current cert (--ssl-certificates replaces the
+#    whole list, so include both). The old cert keeps serving while the
+#    new one provisions.
+gcloud compute target-https-proxies update ${LB_NAME:-lightspeed-lb}-agent-https-proxy \
+  --ssl-certificates=${LB_NAME:-lightspeed-lb}-agent-cert,${LB_NAME:-lightspeed-lb}-agent-cert-v2 \
+  --global --project=$GOOGLE_CLOUD_PROJECT
+
+# 3. Wait for the new certificate to become ACTIVE (15-60 minutes)
+gcloud compute ssl-certificates describe ${LB_NAME:-lightspeed-lb}-agent-cert-v2 \
+  --global --project=$GOOGLE_CLOUD_PROJECT --format='value(managed.status)'
+
+# 4. Drop the old certificate from the proxy
+gcloud compute target-https-proxies update ${LB_NAME:-lightspeed-lb}-agent-https-proxy \
+  --ssl-certificates=${LB_NAME:-lightspeed-lb}-agent-cert-v2 \
+  --global --project=$GOOGLE_CLOUD_PROJECT
+```
+
+> **Note:** waiting for `ACTIVE` **before** attaching the certificate would never complete — an unreferenced Google-managed certificate stays in `PROVISIONING` indefinitely.
 
 ### TLS Security Policy
 
 Both HTTPS proxies are attached to a shared SSL policy (`{LB_NAME}-ssl-policy`, default `lightspeed-lb-ssl-policy`) that enforces current TLS best practices:
 
 - **Minimum TLS version: 1.2** — TLS 1.0 and TLS 1.1 handshakes are rejected (deprecated protocols)
-- **Cipher profile: MODERN** — only forward-secret AEAD cipher suites (ECDHE + AES-GCM / ChaCha20-Poly1305); weak suites (CBC mode, 3DES, static RSA key exchange) are disabled
-- **TLS 1.3** — always enabled (TLS 1.3 cipher suites cannot be disabled on GCLB)
+- **Cipher profile: RESTRICTED** — only the ECDHE AES-GCM cipher suites are offered for TLS 1.2. Suites with CBC mode or SHA-1 MACs are not offered (the `MODERN` profile still includes ECDHE-CBC suites, so it is deliberately not used). AES-256-GCM and AES-128-GCM cover all TLS 1.2-capable clients from the last decade.
+- **TLS 1.3** — always enabled (TLS 1.3 cipher suites cannot be disabled on GCLB; the CHACHA20-Poly1305 TLS 1.3 suite remains available even though the RESTRICTED profile drops the TLS 1.2 CHACHA20 suite)
 
 Without an explicit SSL policy, GCLB falls back to the Google Cloud default policy: minimum TLS 1.0 with the broad COMPATIBLE cipher profile. External security scanners flag that configuration for deprecated protocols and weak ciphers.
 
-The policy is created by `setup-lb.sh` (Cloud Build pipeline) and `deploy.sh` (manual deployment), and **re-asserted on every deployment** — the HTTPS proxies are updated with `--ssl-policy` on each run — so manual changes cannot silently regress the TLS configuration.
+The policy is created by `setup-lb.sh` (Cloud Build pipeline) and `deploy.sh` (manual deployment), and **re-asserted on every deployment**:
+
+- the HTTPS proxies are updated with `--ssl-policy` on each run (re-attaches the policy if it was removed), and
+- the policy settings are reconciled with `gcloud compute ssl-policies update --profile=RESTRICTED --min-tls-version=1.2` (reverts any out-of-band profile or version change)
+
+The deployment scripts are the source of truth. To use a different profile or minimum TLS version, change it in **both** `deploy/cloudrun/setup-lb.sh` and `deploy/cloudrun/deploy.sh`, update this page, and redeploy — out-of-band changes are reverted on the next deployment.
 
 Check the effective policy:
 
@@ -298,15 +331,17 @@ openssl s_client -connect lightspeed.gemini-enterprise.agents.redhat.com:443 -tl
 openssl s_client -connect lightspeed.gemini-enterprise.agents.redhat.com:443 -tls1_2 </dev/null | head -20
 ```
 
-To use a stricter cipher set (e.g. for compliance requirements), update the shared policy — both proxies pick it up immediately:
+To check or change the policy manually (both proxies pick up policy-setting changes immediately):
 
 ```bash
-# RESTRICTED profile: smallest set of strong TLS 1.2 suites (may drop older clients)
+gcloud compute ssl-policies describe ${LB_NAME:-lightspeed-lb}-ssl-policy \
+  --project=$GOOGLE_CLOUD_PROJECT
+
+# Manual changes are valid until the next deployment reconciles the
+# settings — prefer editing setup-lb.sh/deploy.sh for permanent changes
 gcloud compute ssl-policies update ${LB_NAME:-lightspeed-lb}-ssl-policy \
   --profile=RESTRICTED --min-tls-version=1.2 --project=$GOOGLE_CLOUD_PROJECT
 ```
-
-> **Note:** switching the profile back to `COMPATIBLE` or lowering the minimum TLS version is possible, but the next deployment re-asserts `MODERN`/TLS 1.2 only if you also change it in `setup-lb.sh`/`deploy.sh` — the scripts are the source of truth.
 
 ### Cloud Armor (WAF)
 

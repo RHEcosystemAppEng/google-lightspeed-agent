@@ -68,7 +68,7 @@ pubsub:
 # -- Google Cloud Load Balancer and Cloud Armor
 # Values are strings (not booleans) because they pass through to Cloud Build
 # substitutions which are always string-typed.
-# A shared SSL policy ({name}-ssl-policy: TLS 1.2 minimum, MODERN cipher
+# A shared SSL policy ({name}-ssl-policy: TLS 1.2 minimum, RESTRICTED cipher
 # profile) is created automatically and attached to both HTTPS proxies —
 # no configuration needed.
 loadBalancer:
