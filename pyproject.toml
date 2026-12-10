@@ -126,7 +126,12 @@ eval = [
     # CVE-2026-127202: FileStore path traversal via an unvalidated model_id on
     # POST /api/3.0/mlflow/runs/outputs writes files (meta.yaml) outside the run
     # directory, fixed in 3.18.0 (same PostgreSQL caveat as above)
-    "mlflow>=3.18.0",
+    # CVE-2026-143823: ReDoS in skill-content credential redaction via skill
+    # registration/bulk registration/archive upload paths, fixed in 3.18.1
+    # (server-side flaw; this service only exports traces, but the in-cluster
+    # MLflow server deployed by deploy/openshift/values.yaml pins the same
+    # fixed release as defense-in-depth)
+    "mlflow>=3.18.1",
     # CVE-2026-112390/112391/112406: fix MIC frame counting and PDF denial of service
     "pillow>=13.0.0",
     # CVE-2026-110855/110856/110857/110859/114145: fix GitPython issues in the eval environment
