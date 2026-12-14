@@ -338,29 +338,23 @@ steps:
       - 'pipefail'
       - '-c'
       - |
+        # The cloud-sdk image no longer ships a system python3; use gcloud's
+        # built-in formatting instead of parsing JSON with python.
         echo "Verifying ${_HANDLER_SERVICE_NAME} is healthy..."
         for i in $$(seq 1 18); do
+          CREATED=$$(gcloud run services describe ${_HANDLER_SERVICE_NAME} \
+              --region=${_REGION} \
+              --project=${PROJECT_ID} \
+              --format='value(status.latestCreatedRevisionName)')
           READY=$$(gcloud run services describe ${_HANDLER_SERVICE_NAME} \
               --region=${_REGION} \
               --project=${PROJECT_ID} \
-              --format=json | python3 -c '
-        import json, sys
-        raw = sys.stdin.read()
-        if not raw.strip():
-            print("Unknown")
-            sys.exit(0)
-        svc = json.loads(raw)
-        for c in svc.get("status", {}).get("conditions", []):
-            if c["type"] == "Ready":
-                print(c["status"])
-                sys.exit(0)
-        print("Unknown")
-        ')
-          if [ "$$READY" = "True" ]; then
-            echo "${_HANDLER_SERVICE_NAME} is healthy and serving traffic."
+              --format='value(status.latestReadyRevisionName)')
+          if [ -n "$$READY" ] && [ "$$READY" = "$$CREATED" ]; then
+            echo "${_HANDLER_SERVICE_NAME} is healthy and serving traffic (revision $$READY)."
             exit 0
           fi
-          echo "  Attempt $$i/18: status=$$READY, retrying in 10s..."
+          echo "  Attempt $$i/18: ready=$$READY created=$$CREATED, retrying in 10s..."
           sleep 10
         done
         echo "ERROR: ${_HANDLER_SERVICE_NAME} failed to become healthy within 3 minutes"
@@ -378,29 +372,23 @@ steps:
       - 'pipefail'
       - '-c'
       - |
+        # The cloud-sdk image no longer ships a system python3; use gcloud's
+        # built-in formatting instead of parsing JSON with python.
         echo "Verifying ${_SERVICE_NAME} is healthy..."
         for i in $$(seq 1 18); do
+          CREATED=$$(gcloud run services describe ${_SERVICE_NAME} \
+              --region=${_REGION} \
+              --project=${PROJECT_ID} \
+              --format='value(status.latestCreatedRevisionName)')
           READY=$$(gcloud run services describe ${_SERVICE_NAME} \
               --region=${_REGION} \
               --project=${PROJECT_ID} \
-              --format=json | python3 -c '
-        import json, sys
-        raw = sys.stdin.read()
-        if not raw.strip():
-            print("Unknown")
-            sys.exit(0)
-        svc = json.loads(raw)
-        for c in svc.get("status", {}).get("conditions", []):
-            if c["type"] == "Ready":
-                print(c["status"])
-                sys.exit(0)
-        print("Unknown")
-        ')
-          if [ "$$READY" = "True" ]; then
-            echo "${_SERVICE_NAME} is healthy and serving traffic."
+              --format='value(status.latestReadyRevisionName)')
+          if [ -n "$$READY" ] && [ "$$READY" = "$$CREATED" ]; then
+            echo "${_SERVICE_NAME} is healthy and serving traffic (revision $$READY)."
             exit 0
           fi
-          echo "  Attempt $$i/18: status=$$READY, retrying in 10s..."
+          echo "  Attempt $$i/18: ready=$$READY created=$$CREATED, retrying in 10s..."
           sleep 10
         done
         echo "ERROR: ${_SERVICE_NAME} failed to become healthy within 3 minutes"
@@ -659,7 +647,8 @@ steps:
           sed -i "s/\$${OTEL_SERVICE_NAME}/${_OTEL_SERVICE_NAME}/g" "$$f"
           sed -i "s/Lightspeed — /Lightspeed (${_SERVICE_NAME}) — /g" "$$f"
           sed -i "s/\"lightspeed-agent\"/\"${_SERVICE_NAME}\"/g" "$$f"
-          name=$$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['displayName'])" "$$f")
+          # cloud-sdk image has no system python3; extract displayName with grep
+          name=$$(grep -m1 '"displayName"' "$$f" | sed 's/.*"displayName"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/')
           echo "Processing dashboard: $$name"
           existing=$$(gcloud monitoring dashboards list \
               --project=${PROJECT_ID} \
