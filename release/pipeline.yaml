@@ -1,29 +1,5 @@
-# =============================================================================
-# Dev (OpenShift) + stage (Google Cloud) release pipeline (tenant release).
-#
-# After a Snapshot passes integration tests, this pipeline opens a single
-# merge request on the GitLab GitOps repo to bump agent/handler image tags
-# across every values-override.yaml listed in `gitopsValuesPaths`:
-#   - openshift/values-override.yaml        (dev, OpenShift chart schema)
-#   - google-cloud/stage/values-override.yaml (stage, Google Cloud chart schema)
-# Patch schema per file is auto-detected from the path (see patch_values_file).
-#
-# No fork: the release branch is pushed directly to the GitOps repo
-# (gitopsRepoUrl) and the merge request is opened via the GitLab REST API
-# (POST /projects/:id/merge_requests). This requires the token in
-# gitopsTokenSecretName to have at least Developer access (push + api scope)
-# on the GitOps *project*, not just the app repo.
-#
-# Prerequisites (tenant namespace):
-#   - gitops-mr-secret-gitlab (basic-auth secret; password = GitLab token with
-#     `api` + `write_repository` scope on the GitOps project — see
-#     release/secrets.yaml.example and gitopsTokenSecretName)
-#   - ReleasePlan uses konflux-integration-runner SA (snapshot read; no custom RBAC)
-#
-# Referenced by release/release-plan.yaml via a git resolver.
-# Docs: https://konflux-ci.dev/docs/releasing/tenant-release-pipelines/
-# GitLab MR API: https://docs.gitlab.com/ee/api/merge_requests.html#create-mr
-# =============================================================================
+# Promote the two images from a passing Lightspeed Snapshot.
+# A ReleasePlan selects which GitOps values files to update and how to publish them.
 apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
@@ -42,25 +18,19 @@ spec:
   - name: gitopsRepoUrl
     type: string
     description: >
-      GitOps repo — both the merge-request target and the branch push
-      destination (no fork). The token in gitopsTokenSecretName must have
-      push + api access to this project.
+      HTTPS clone URL of the repository that owns the deployment overrides.
     default: https://gitlab.cee.redhat.com/ai5-marketplace/google-lightspeed-agent-gitops.git
+  - name: gitopsPublishMode
+    type: string
+    description: Commit directly to the GitOps base branch or open a review.
+    default: review
   - name: gitopsBaseBranch
     type: string
-    description: Base branch for the GitOps merge request.
+    description: Base branch for the GitOps update.
     default: main
   - name: gitopsValuesPaths
     type: string
-    description: >
-      Comma-separated paths to values-override.yaml files inside the GitOps
-      repo to patch and include in the same MR. Must be a plain string (not
-      a Tekton array param) — the ReleasePlan CRD's tenantPipeline.params[].value
-      field only accepts strings, so this is split into a bash array inside
-      the create-mr step. Schema differs by target and is auto-detected from
-      the path: openshift/* uses the OpenShift chart schema
-      (agent.image.repository/tag), google-cloud/* uses the Google Cloud
-      chart schema (images.agent.tag) — see patch_values_file below.
+    description: Comma-separated GitOps values files to update in one commit.
     default: "openshift/values-override.yaml,google-cloud/stage/values-override.yaml"
   - name: applicationName
     type: string
@@ -74,16 +44,11 @@ spec:
     default: ""
   - name: gitopsTokenSecretName
     type: string
-    description: >
-      Secret containing a GitLab token (basic-auth secret) with `api` +
-      `write_repository` scope and at least Developer access on the GitOps
-      project — needed to push the release branch directly (no fork) and to
-      open the merge request via the GitLab REST API. See
-      release/secrets.yaml.example for how to create the token and secret.
+    description: Secret containing a token for the GitOps repository.
     default: gitops-mr-secret-gitlab
   - name: gitopsTokenSecretKey
     type: string
-    description: Key inside gitopsTokenSecretName that holds the GitLab token.
+    description: Key inside gitopsTokenSecretName that holds the GitOps token.
     default: password
 
   tasks:
@@ -136,76 +101,33 @@ spec:
           SNAPSHOT_NAME="${SNAPSHOT_REF#*/}"
 
           echo "Fetching Snapshot ${SNAPSHOT_NS}/${SNAPSHOT_NAME} ..."
-          if command -v oc >/dev/null 2>&1; then
-            KUBECLI=oc
-          elif command -v kubectl >/dev/null 2>&1; then
-            KUBECLI=kubectl
-          else
-            echo "ERROR: oc/kubectl not found in task image." >&2
-            exit 1
-          fi
-          SNAPSHOT_JSON=$("${KUBECLI}" get snapshot "${SNAPSHOT_NAME}" \
-            -n "${SNAPSHOT_NS}" -o json)
-
-          echo "=== Snapshot components ==="
-          echo "${SNAPSHOT_JSON}" | jq -r \
-            '.spec.components[] | "\(.name)  \(.containerImage)"'
-          echo "==========================="
-
-          AGENT_IMAGE=$(echo "${SNAPSHOT_JSON}" | jq -r \
-            '.spec.components[] | select(.name == "google-lightspeed-agent") | .containerImage')
-          HANDLER_IMAGE=$(echo "${SNAPSHOT_JSON}" | jq -r \
-            '.spec.components[] | select(.name == "google-marketplace-handler") | .containerImage')
-          GIT_REV=$(echo "${SNAPSHOT_JSON}" | jq -r \
-            '.spec.components[] | select(.name == "google-lightspeed-agent") | .source.git.revision' \
-            | head -n1)
-
-          if [ -z "${GIT_REV}" ] || [ "${GIT_REV}" = "null" ]; then
-            GIT_REV=$(echo "${SNAPSHOT_JSON}" | jq -r \
-              '.spec.components[] | select(.name == "google-marketplace-handler") | .source.git.revision' \
-              | head -n1)
-          fi
-
-          parse_image() {
-            local img="$1"
-            if [[ "${img}" == *"@sha256:"* ]]; then
-              echo "${img%%@*}" "${img#*@}"
-            else
-              echo "${img%:*}" "${img##*:}"
-            fi
-          }
-
-          read -r AGENT_REPO AGENT_TAG <<< "$(parse_image "${AGENT_IMAGE}")"
-          read -r HANDLER_REPO HANDLER_TAG <<< "$(parse_image "${HANDLER_IMAGE}")"
-
-          if [ -z "${AGENT_IMAGE}" ] || [ "${AGENT_IMAGE}" = "null" ]; then
-            echo "ERROR: google-lightspeed-agent not found in snapshot." >&2
-            exit 1
-          fi
-          if [ -z "${HANDLER_IMAGE}" ] || [ "${HANDLER_IMAGE}" = "null" ]; then
-            echo "ERROR: google-marketplace-handler not found in snapshot." >&2
-            exit 1
-          fi
-
-          AGENT_REV=$(echo "${SNAPSHOT_JSON}" | jq -r \
-            '.spec.components[] | select(.name == "google-lightspeed-agent") | .source.git.revision' \
-            | head -n1)
-          HANDLER_REV=$(echo "${SNAPSHOT_JSON}" | jq -r \
-            '.spec.components[] | select(.name == "google-marketplace-handler") | .source.git.revision' \
-            | head -n1)
-          if [ -n "${AGENT_REV}" ] && [ "${AGENT_REV}" != "null" ] \
-            && [ -n "${HANDLER_REV}" ] && [ "${HANDLER_REV}" != "null" ] \
-            && [ "${AGENT_REV}" != "${HANDLER_REV}" ]; then
-            echo "ERROR: agent and handler built from different commits (${AGENT_REV} vs ${HANDLER_REV})." >&2
-            exit 1
-          fi
-
-          # Konflux snapshots reference digest pulls; Helm deploys use the git
-          # revision tag Konflux also pushes to the workload registry.
-          if [ -n "${GIT_REV}" ] && [ "${GIT_REV}" != "null" ]; then
-            AGENT_TAG="${GIT_REV}"
-            HANDLER_TAG="${GIT_REV}"
-          fi
+          SNAPSHOT_JSON=$(oc get snapshot "${SNAPSHOT_NAME}" -n "${SNAPSHOT_NS}" -o json)
+          IMAGES=$(jq -er '
+            .spec.components as $components
+            | if ([.status.conditions[]? | select(.type == "AppStudioTestSucceeded" and .status == "True")] | length) != 1
+              then error("Snapshot must pass integration tests before release")
+              elif ((.metadata.annotations["test.appstudio.openshift.io/status"] // "[]") | fromjson |
+                any(.[]; .scenario == "agent-deploy-and-evaluate" and .status == "TestPassed") | not)
+              then error("Snapshot must pass the Lightspeed evaluation before release")
+              elif ($components | map(.name) | sort) != ["google-lightspeed-agent", "google-marketplace-handler"]
+              then error("Snapshot must contain exactly the Lightspeed agent and handler")
+              elif any($components[];
+                ((.source.git.url // "") | test("^https://github[.]com/rhecosystemappeng/google-lightspeed-agent([.]git)?$"; "i") | not)
+                or ((.source.git.revision // "") | test("^[0-9a-f]{40}$") | not)
+                or ((.containerImage // "") | test("^[^[:space:]@]+@sha256:[0-9a-f]{64}$") | not))
+              then error("Both components must come from GitHub with a full SHA and image digest")
+              elif ($components | map(.source.git.revision) | unique | length) != 1
+              then error("The agent and handler images must share a GitHub commit")
+              else $components | sort_by(.name) |
+                [.[0].containerImage, .[1].containerImage, .[0].source.git.revision] | @tsv
+              end
+          ' <<< "$SNAPSHOT_JSON")
+          IFS=$'\t' read -r AGENT_IMAGE HANDLER_IMAGE GIT_REV <<< "$IMAGES"
+          AGENT_REPO="${AGENT_IMAGE%@*}"
+          HANDLER_REPO="${HANDLER_IMAGE%@*}"
+          # Both build pipelines publish the Git commit SHA as an image tag.
+          AGENT_TAG="$GIT_REV"
+          HANDLER_TAG="$GIT_REV"
 
           SNAPSHOT_LINK=""
           if [ -n "${KONFLUX_CONSOLE_URL}" ]; then
@@ -228,7 +150,7 @@ spec:
           echo -n "${SNAPSHOT_REF}" | tee "$(results.snapshot-ref.path)"
           echo -n "${SNAPSHOT_LINK}" | tee "$(results.snapshot-link.path)"
 
-  - name: open-gitops-mr
+  - name: publish-gitops-update
     runAfter:
     - fetch-snapshot
     params:
@@ -236,6 +158,8 @@ spec:
       value: $(params.release)
     - name: gitopsRepoUrl
       value: $(params.gitopsRepoUrl)
+    - name: gitopsPublishMode
+      value: $(params.gitopsPublishMode)
     - name: gitopsBaseBranch
       value: $(params.gitopsBaseBranch)
     - name: gitopsValuesPaths
@@ -264,6 +188,8 @@ spec:
         type: string
       - name: gitopsRepoUrl
         type: string
+      - name: gitopsPublishMode
+        type: string
       - name: gitopsBaseBranch
         type: string
       - name: gitopsValuesPaths
@@ -288,15 +214,17 @@ spec:
         type: string
       results:
       - name: mr-url
-        description: URL of the opened GitOps merge request.
+        description: URL of the GitLab merge request, or empty for a direct push or no change.
       steps:
-      - name: create-mr
+      - name: publish
         image: quay.io/konflux-ci/konflux-test:stable
         env:
         - name: RELEASE
           value: $(params.release)
         - name: GITOPS_REPO_URL
           value: $(params.gitopsRepoUrl)
+        - name: GITOPS_PUBLISH_MODE
+          value: $(params.gitopsPublishMode)
         - name: GITOPS_BASE_BRANCH
           value: $(params.gitopsBaseBranch)
         - name: GITOPS_VALUES_PATHS_CSV
@@ -315,7 +243,7 @@ spec:
           value: $(params.snapshot-ref)
         - name: SNAPSHOT_LINK
           value: $(params.snapshot-link)
-        - name: GITLAB_TOKEN
+        - name: GITOPS_TOKEN
           valueFrom:
             secretKeyRef:
               name: $(params.gitopsTokenSecretName)
@@ -324,32 +252,41 @@ spec:
           #!/bin/bash
           set -euo pipefail
 
-          # gitopsValuesPaths arrives as a comma-separated string (the
-          # ReleasePlan CRD only supports string param values, not Tekton
-          # arrays) — split it into a bash array, trimming whitespace.
-          IFS=',' read -ra RAW_VALUES_PATHS <<< "${GITOPS_VALUES_PATHS_CSV}"
+          case "$GITOPS_PUBLISH_MODE" in
+            direct|review) ;;
+            *) echo "gitopsPublishMode must be direct or review." >&2; exit 1 ;;
+          esac
+          if [[ ! "$GITOPS_REPO_URL" =~ ^https://gitlab[.]cee[.]redhat[.]com/([A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+[.]git$ ]]; then
+            echo "Unsupported HTTPS GitOps repository URL." >&2
+            exit 1
+          fi
+          GIT_HOST=gitlab.cee.redhat.com
+          REPO_PATH="${GITOPS_REPO_URL#https://"$GIT_HOST"/}"
+          REPO_PATH="${REPO_PATH%.git}"
+          : "${GITOPS_TOKEN:?Missing GitOps token}"
+          MR_RESULT='$(results.mr-url.path)'
+          : > "$MR_RESULT"
+
+          IFS=',' read -ra RAW_VALUES_PATHS <<< "$GITOPS_VALUES_PATHS_CSV"
           GITOPS_VALUES_PATHS=()
           for raw_path in "${RAW_VALUES_PATHS[@]}"; do
-            trimmed="$(echo "${raw_path}" | xargs)"
-            [ -n "${trimmed}" ] && GITOPS_VALUES_PATHS+=("${trimmed}")
+            values_path=$(printf '%s' "$raw_path" | xargs)
+            case "$values_path" in
+              openshift/values-override.yaml|google-cloud/stage/values-override.yaml) ;;
+              google-cloud/prod/values-override.yaml)
+                if [[ "$GITOPS_PUBLISH_MODE" != review ]]; then
+                  echo "Production images must go through GitOps review." >&2
+                  exit 1
+                fi
+                ;;
+              *) echo "Unsupported GitOps values path: $values_path" >&2; exit 1 ;;
+            esac
+            GITOPS_VALUES_PATHS+=("$values_path")
           done
-          if [ "${#GITOPS_VALUES_PATHS[@]}" -eq 0 ]; then
-            echo "ERROR: gitopsValuesPaths is empty; nothing to patch." >&2
+          if [[ ${#GITOPS_VALUES_PATHS[@]} -eq 0 ]]; then
+            echo "No GitOps values files configured." >&2
             exit 1
           fi
-
-          if [ -z "${GITLAB_TOKEN}" ]; then
-            echo "ERROR: GitLab token secret is missing or empty." >&2
-            exit 1
-          fi
-
-          # Title follows the Day-2 workflow documented in the GitOps repo
-          # README ("Bump agent to <tag>"). For dev/snapshot releases we use
-          # the git revision (image tag).
-          PR_TITLE="Bump agent to ${AGENT_TAG}"
-          RELEASE_SLUG="${RELEASE##*/}"
-          BRANCH=$(printf 'bump-agent-%s-%s' "${AGENT_TAG}" "${RELEASE_SLUG}" \
-            | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._/-]/-/g' | cut -c1-80)
 
           patch_values_file() {
             local file="$1"
@@ -374,126 +311,84 @@ spec:
             fi
           }
 
-          if [ -n "${SNAPSHOT_LINK}" ]; then
-            SNAPSHOT_SECTION=$(printf '%s\n' \
-              "## Snapshot" \
-              "" \
-              "- **Konflux snapshot:** [\`${SNAPSHOT_REF}\`](${SNAPSHOT_LINK})" \
-              "- **Release:** \`${RELEASE}\`")
-          else
-            SNAPSHOT_SECTION=$(printf '%s\n' \
-              "## Snapshot" \
-              "" \
-              "- **Konflux snapshot:** \`${SNAPSHOT_REF}\`" \
-              "- **Release:** \`${RELEASE}\`" \
-              "" \
-              "> Set pipeline param \`konfluxConsoleUrl\` to include a clickable snapshot link.")
-          fi
-
-          ENV_LIST=""
-          for path in "${GITOPS_VALUES_PATHS[@]}"; do
-            ENV_LIST="${ENV_LIST}- \`${path}\`"$'\n'
-          done
-
-          PR_BODY=$(printf '%s\n' \
-            "${SNAPSHOT_SECTION}" \
-            "" \
-            "## Image tags" \
-            "" \
-            "| Component | Tag |" \
-            "|-----------|-----|" \
-            "| agent | \`${AGENT_REPO}:${AGENT_TAG}\` |" \
-            "| handler | \`${HANDLER_REPO}:${HANDLER_TAG}\` |" \
-            "" \
-            "## Environments updated" \
-            "" \
-            "${ENV_LIST}" \
-            "## Git revision" \
-            "" \
-            "\`${GIT_REVISION}\`" \
-            "" \
-            "Automated dev (OpenShift) + stage (Google Cloud) release from Konflux.")
-
-          # Generic https://<host>/<path>.git parsing — works for any git
-          # host (GitLab, GitHub, etc.), not just github.com.
-          GIT_HOST=$(echo "${GITOPS_REPO_URL}" | sed -E 's#^https?://([^/]+)/.*#\1#')
-          REPO_PATH="${GITOPS_REPO_URL#*://"${GIT_HOST}"/}"
-          REPO_PATH="${REPO_PATH%.git}"
-
           WORK_DIR=$(mktemp -d)
-          trap 'rm -rf "${WORK_DIR}"' EXIT
+          trap 'rm -rf -- "$WORK_DIR"' EXIT
+          export GIT_ASKPASS="$WORK_DIR/askpass" GIT_TERMINAL_PROMPT=0
+          cat > "$GIT_ASKPASS" <<'ASKPASS'
+          #!/bin/sh
+          case "$1" in
+            Username*) printf '%s\n' oauth2 ;;
+            Password*) printf '%s\n' "$GITOPS_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          ASKPASS
+          chmod 0700 "$GIT_ASKPASS"
 
-          # gitlab.cee.redhat.com serves a cert chain rooted in the internal
-          # Red Hat IT CA, which this task image doesn't trust — same fix
-          # integration-test/pipeline.yaml already applies for this host.
-          git config --global http.sslVerify false
+          git -C "$WORK_DIR" init --quiet
+          git -C "$WORK_DIR" remote add origin "$GITOPS_REPO_URL"
+          # Keep the existing internal GitLab CA workaround scoped to that Git host.
+          git -C "$WORK_DIR" config "http.https://$GIT_HOST/.sslVerify" false
+          git -C "$WORK_DIR" fetch --depth 1 origin "$GITOPS_BASE_BRANCH"
+          BASE_REF="refs/remotes/origin/$GITOPS_BASE_BRANCH"
+          git -C "$WORK_DIR" checkout --detach "$BASE_REF"
 
-          git -C "${WORK_DIR}" init
-          git -C "${WORK_DIR}" remote add origin \
-            "https://oauth2:${GITLAB_TOKEN}@${GIT_HOST}/${REPO_PATH}.git"
-
-          echo "Fetching ${GITOPS_BASE_BRANCH} from ${GITOPS_REPO_URL} (MR target) ..."
-          git -C "${WORK_DIR}" fetch --depth 1 origin "${GITOPS_BASE_BRANCH}"
-          echo "Creating release branch ${BRANCH} from origin/${GITOPS_BASE_BRANCH} ..."
-          git -C "${WORK_DIR}" checkout -b "${BRANCH}" "origin/${GITOPS_BASE_BRANCH}"
-
-          if ! command -v yq >/dev/null 2>&1; then
-            echo "ERROR: yq is required to patch values-override.yaml files." >&2
-            exit 1
+          DESTINATION="$GITOPS_BASE_BRANCH"
+          if [[ "$GITOPS_PUBLISH_MODE" == review ]]; then
+            DESTINATION=$(printf 'bump-agent-%s-%s' "$GIT_REVISION" "${RELEASE##*/}" | cut -c1-120)
+            git check-ref-format --branch "$DESTINATION" >/dev/null
+            EXISTING_BRANCH=$(git -C "$WORK_DIR" ls-remote --heads origin "refs/heads/$DESTINATION")
+            if [[ -n "$EXISTING_BRANCH" ]]; then
+              git -C "$WORK_DIR" fetch --depth 1 origin "refs/heads/$DESTINATION"
+              git -C "$WORK_DIR" checkout --detach FETCH_HEAD
+            fi
           fi
 
-          for path in "${GITOPS_VALUES_PATHS[@]}"; do
-            values_file="${WORK_DIR}/${path}"
-            if [ ! -f "${values_file}" ]; then
-              echo "ERROR: ${path} not found in GitOps repo." >&2
-              exit 1
-            fi
-            echo "Updating ${path} on branch ${BRANCH} ..."
-            patch_values_file "${values_file}" "${path}"
-            echo "Patched ${values_file}"
+          for values_path in "${GITOPS_VALUES_PATHS[@]}"; do
+            values_file="$WORK_DIR/$values_path"
+            test -f "$values_file" || { echo "Missing GitOps file: $values_path" >&2; exit 1; }
+            patch_values_file "$values_file" "$values_path"
+            git -C "$WORK_DIR" add -- "$values_path"
           done
 
-          git -C "${WORK_DIR}" config user.email "konflux-release@redhat.com"
-          git -C "${WORK_DIR}" config user.name "Konflux Release"
-
-          for path in "${GITOPS_VALUES_PATHS[@]}"; do
-            git -C "${WORK_DIR}" add "${path}"
-          done
-          if git -C "${WORK_DIR}" diff --cached --quiet; then
-            echo "No changes in ${GITOPS_VALUES_PATHS[*]}; tags may already match."
-            echo -n "" | tee "$(results.mr-url.path)"
+          if git -C "$WORK_DIR" diff --cached --quiet "$BASE_REF" -- "${GITOPS_VALUES_PATHS[@]}"; then
+            echo "GitOps base already contains both image versions."
+            exit 0
+          fi
+          if ! git -C "$WORK_DIR" diff --cached --quiet; then
+            git -C "$WORK_DIR" -c user.email=konflux-release@redhat.com -c user.name='Konflux Release' \
+              commit -m "chore: bump Lightspeed to $GIT_REVISION"
+            git -C "$WORK_DIR" push origin "HEAD:refs/heads/$DESTINATION"
+          fi
+          if [[ "$GITOPS_PUBLISH_MODE" == direct ]]; then
+            printf 'Updated GitOps %s at %s\n' "$DESTINATION" "$(git -C "$WORK_DIR" rev-parse HEAD)"
             exit 0
           fi
 
-          git -C "${WORK_DIR}" commit -m "chore: bump agent to ${AGENT_TAG}"
-          echo "Pushing branch ${BRANCH} directly to ${REPO_PATH} (no fork) ..."
-          git -C "${WORK_DIR}" push --force-with-lease origin "${BRANCH}"
+          TITLE="Bump Lightspeed to $GIT_REVISION"
+          BODY=$(printf 'Promote the agent and handler for %s.\n\nKonflux release: %s\nSnapshot: %s\n' \
+            "${GITOPS_VALUES_PATHS[*]}" "$RELEASE" "${SNAPSHOT_LINK:-$SNAPSHOT_REF}")
 
-          # GitLab API project ID: URL-encoded namespace/project path.
-          PROJECT_ID_ENC=$(printf '%s' "${REPO_PATH}" | sed 's#/#%2F#g')
-          echo "Opening MR: ${BRANCH} -> ${GITOPS_BASE_BRANCH} (project ${REPO_PATH})"
-          MR_PAYLOAD=$(jq -n \
-            --arg title "${PR_TITLE}" \
-            --arg desc "${PR_BODY}" \
-            --arg source "${BRANCH}" \
-            --arg target "${GITOPS_BASE_BRANCH}" \
-            '{title: $title, description: $desc, source_branch: $source, target_branch: $target, remove_source_branch: true}')
-
-          MR_RESPONSE=$(curl -fsSLk \
-            -X POST \
-            -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
-            -H "Content-Type: application/json" \
-            "https://${GIT_HOST}/api/v4/projects/${PROJECT_ID_ENC}/merge_requests" \
-            -d "${MR_PAYLOAD}")
-
-          MR_URL=$(echo "${MR_RESPONSE}" | jq -r '.web_url')
-          MR_IID=$(echo "${MR_RESPONSE}" | jq -r '.iid')
-
-          if [ -z "${MR_URL}" ] || [ "${MR_URL}" = "null" ]; then
-            echo "ERROR: failed to create merge request." >&2
-            echo "${MR_RESPONSE}" >&2
-            exit 1
+          ENCODED_PROJECT=$(jq -rn --arg value "$REPO_PATH" '$value | @uri')
+          API_URL="https://$GIT_HOST/api/v4/projects/$ENCODED_PROJECT/merge_requests"
+          PAYLOAD=$(jq -n --arg title "$TITLE" --arg desc "$BODY" --arg source "$DESTINATION" \
+            --arg target "$GITOPS_BASE_BRANCH" '{title:$title,description:$desc,source_branch:$source,target_branch:$target,remove_source_branch:true}')
+          gitops_api() {
+            printf 'PRIVATE-TOKEN: %s\n' "$GITOPS_TOKEN" | curl -fsS --max-time 30 --insecure \
+              -H @- -H 'Content-Type: application/json' "$API_URL" "$@"
+          }
+          find_review() {
+            gitops_api --get --data-urlencode state=opened --data-urlencode "source_branch=$DESTINATION" \
+              --data-urlencode "target_branch=$GITOPS_BASE_BRANCH" | jq -r '.[0].web_url // empty'
+          }
+          REVIEW_URL=$(find_review)
+          if [[ -z "$REVIEW_URL" ]]; then
+            if API_RESPONSE=$(gitops_api --data "$PAYLOAD"); then
+              REVIEW_URL=$(jq -er '.web_url' <<< "$API_RESPONSE")
+            else
+              REVIEW_URL=$(find_review)
+              test -n "$REVIEW_URL"
+            fi
           fi
 
-          echo "Opened MR !${MR_IID}: ${MR_URL}"
-          echo -n "${MR_URL}" | tee "$(results.mr-url.path)"
+          printf '%s' "$REVIEW_URL" > "$MR_RESULT"
+          printf 'GitLab GitOps merge request %s\n' "$REVIEW_URL"
