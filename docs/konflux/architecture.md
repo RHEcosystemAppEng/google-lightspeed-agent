@@ -41,12 +41,12 @@ The evaluator uses the MLflow HTTPS route in `MLFLOW_TRACKING_URI`. Stage uses t
 
 Both ReleasePlans use the same tenant pipeline on GitHub `main`. Promotion starts from a passing snapshot that contains both images from the same GitHub commit. [Shared release pipeline](../../release/pipeline.yaml)
 
-| ReleasePlan | Destination | How changes land |
-| --- | --- | --- |
-| `openshift-dev-release` | GitLab GitOps `main` | Pushes one commit updating `openshift/values-override.yaml` and `google-cloud/stage/values-override.yaml`. Argo CD syncs dev and stage. |
-| `google-cloud-prod-release` | Same GitLab GitOps repo | Opens a merge request that updates only `google-cloud/prod/values-override.yaml`. |
+| ReleasePlan | Trigger | Destination | How changes land |
+| --- | --- | --- | --- |
+| `openshift-dev-release` | Automatic after rollout | GitLab GitOps `main` | Pushes one commit updating `openshift/values-override.yaml` and `google-cloud/stage/values-override.yaml`. Argo CD syncs dev and stage. |
+| `google-cloud-prod-release` | [Manual](https://konflux-ci.dev/docs/releasing/create-release/) | Same GitLab GitOps repo | Opens a merge request that updates only `google-cloud/prod/values-override.yaml`. |
 
-Both plans use `gitops-mr-secret-gitlab`.
+Both checked-in plans start with auto-release paused. Enable it for dev and stage after verifying the first direct push. Both plans use `gitops-mr-secret-gitlab`.
 
 [Dev and stage ReleasePlan](../../release/release-plan.yaml) · [Production ReleasePlan](../../release/release-plan-prod.yaml)
 
