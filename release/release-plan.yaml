@@ -29,6 +29,8 @@ spec:
     params:
     - name: gitopsRepoUrl
       value: https://gitlab.cee.redhat.com/ai5-marketplace/google-lightspeed-agent-gitops.git
+    - name: gitopsPublishMode
+      value: direct
     - name: gitopsBaseBranch
       value: main
     - name: gitopsValuesPaths
