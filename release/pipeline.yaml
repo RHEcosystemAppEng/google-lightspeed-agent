@@ -325,6 +325,8 @@ spec:
           chmod 0700 "$GIT_ASKPASS"
 
           git -C "$WORK_DIR" init --quiet
+          # Use the ReleasePlan token instead of a credential injected by Tekton.
+          git -C "$WORK_DIR" config --local credential.helper ""
           git -C "$WORK_DIR" remote add origin "$GITOPS_REPO_URL"
           # Keep the existing internal GitLab CA workaround scoped to that Git host.
           git -C "$WORK_DIR" config "http.https://$GIT_HOST/.sslVerify" false
