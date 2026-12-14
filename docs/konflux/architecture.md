@@ -44,7 +44,9 @@ Both ReleasePlans use the same tenant pipeline on GitHub `main`. Promotion start
 | ReleasePlan | Destination | How changes land |
 | --- | --- | --- |
 | `openshift-dev-release` | GitLab GitOps `main` | Pushes one commit updating `openshift/values-override.yaml` and `google-cloud/stage/values-override.yaml`. Argo CD syncs dev and stage. |
-| `google-cloud-prod-release` | Production GitOps on GitHub | Opens a PR that updates only `google-cloud/prod/values-override.yaml`. Merging the PR moves the production image references. |
+| `google-cloud-prod-release` | Same GitLab GitOps repo | Opens a merge request that updates only `google-cloud/prod/values-override.yaml`. |
+
+Both plans use `gitops-mr-secret-gitlab`.
 
 [Dev and stage ReleasePlan](../../release/release-plan.yaml) · [Production ReleasePlan](../../release/release-plan-prod.yaml)
 

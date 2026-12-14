@@ -214,7 +214,7 @@ spec:
         type: string
       results:
       - name: mr-url
-        description: URL of the GitOps review, or empty for a direct push or no change.
+        description: URL of the GitLab merge request, or empty for a direct push or no change.
       steps:
       - name: publish
         image: quay.io/konflux-ci/konflux-test:stable
@@ -256,11 +256,11 @@ spec:
             direct|review) ;;
             *) echo "gitopsPublishMode must be direct or review." >&2; exit 1 ;;
           esac
-          if [[ ! "$GITOPS_REPO_URL" =~ ^https://(gitlab[.]cee[.]redhat[.]com|github[.]com)/([A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+[.]git$ ]]; then
+          if [[ ! "$GITOPS_REPO_URL" =~ ^https://gitlab[.]cee[.]redhat[.]com/([A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+[.]git$ ]]; then
             echo "Unsupported HTTPS GitOps repository URL." >&2
             exit 1
           fi
-          GIT_HOST="${BASH_REMATCH[1]}"
+          GIT_HOST=gitlab.cee.redhat.com
           REPO_PATH="${GITOPS_REPO_URL#https://"$GIT_HOST"/}"
           REPO_PATH="${REPO_PATH%.git}"
           : "${GITOPS_TOKEN:?Missing GitOps token}"
@@ -314,14 +314,10 @@ spec:
           WORK_DIR=$(mktemp -d)
           trap 'rm -rf -- "$WORK_DIR"' EXIT
           export GIT_ASKPASS="$WORK_DIR/askpass" GIT_TERMINAL_PROMPT=0
-          export GITOPS_USERNAME=oauth2
-          if [[ "$GIT_HOST" == github.com ]]; then
-            GITOPS_USERNAME=x-access-token
-          fi
           cat > "$GIT_ASKPASS" <<'ASKPASS'
           #!/bin/sh
           case "$1" in
-            Username*) printf '%s\n' "$GITOPS_USERNAME" ;;
+            Username*) printf '%s\n' oauth2 ;;
             Password*) printf '%s\n' "$GITOPS_TOKEN" ;;
             *) exit 1 ;;
           esac
@@ -331,9 +327,7 @@ spec:
           git -C "$WORK_DIR" init --quiet
           git -C "$WORK_DIR" remote add origin "$GITOPS_REPO_URL"
           # Keep the existing internal GitLab CA workaround scoped to that Git host.
-          if [[ "$GIT_HOST" == gitlab.cee.redhat.com ]]; then
-            git -C "$WORK_DIR" config "http.https://$GIT_HOST/.sslVerify" false
-          fi
+          git -C "$WORK_DIR" config "http.https://$GIT_HOST/.sslVerify" false
           git -C "$WORK_DIR" fetch --depth 1 origin "$GITOPS_BASE_BRANCH"
           BASE_REF="refs/remotes/origin/$GITOPS_BASE_BRANCH"
           git -C "$WORK_DIR" checkout --detach "$BASE_REF"
@@ -374,36 +368,22 @@ spec:
           BODY=$(printf 'Promote the agent and handler for %s.\n\nKonflux release: %s\nSnapshot: %s\n' \
             "${GITOPS_VALUES_PATHS[*]}" "$RELEASE" "${SNAPSHOT_LINK:-$SNAPSHOT_REF}")
 
-          if [[ "$GIT_HOST" == github.com ]]; then
-            API_URL="https://api.github.com/repos/$REPO_PATH/pulls"
-            AUTH="Authorization: Bearer $GITOPS_TOKEN"
-            LIST_ARGS=(--data-urlencode state=open --data-urlencode "head=${REPO_PATH%%/*}:$DESTINATION" --data-urlencode "base=$GITOPS_BASE_BRANCH")
-            URL_FIELD=html_url
-            PAYLOAD=$(jq -n --arg title "$TITLE" --arg body "$BODY" --arg head "$DESTINATION" \
-              --arg base "$GITOPS_BASE_BRANCH" '{title:$title,body:$body,head:$head,base:$base}')
-                    else
-            ENCODED_PROJECT=$(jq -rn --arg value "$REPO_PATH" '$value | @uri')
-            API_URL="https://$GIT_HOST/api/v4/projects/$ENCODED_PROJECT/merge_requests"
-            AUTH="PRIVATE-TOKEN: $GITOPS_TOKEN"
-            LIST_ARGS=(--data-urlencode state=opened --data-urlencode "source_branch=$DESTINATION" --data-urlencode "target_branch=$GITOPS_BASE_BRANCH")
-            URL_FIELD=web_url
-            PAYLOAD=$(jq -n --arg title "$TITLE" --arg desc "$BODY" --arg source "$DESTINATION" \
-              --arg target "$GITOPS_BASE_BRANCH" '{title:$title,description:$desc,source_branch:$source,target_branch:$target,remove_source_branch:true}')
-                    fi
+          ENCODED_PROJECT=$(jq -rn --arg value "$REPO_PATH" '$value | @uri')
+          API_URL="https://$GIT_HOST/api/v4/projects/$ENCODED_PROJECT/merge_requests"
+          PAYLOAD=$(jq -n --arg title "$TITLE" --arg desc "$BODY" --arg source "$DESTINATION" \
+            --arg target "$GITOPS_BASE_BRANCH" '{title:$title,description:$desc,source_branch:$source,target_branch:$target,remove_source_branch:true}')
           gitops_api() {
-            local args=(-fsS --max-time 30 -H @- -H 'Content-Type: application/json')
-            if [[ "$GIT_HOST" == gitlab.cee.redhat.com ]]; then
-              args+=(--insecure)
-            fi
-            printf '%s\n' "$AUTH" | curl "${args[@]}" "$API_URL" "$@"
+            printf 'PRIVATE-TOKEN: %s\n' "$GITOPS_TOKEN" | curl -fsS --max-time 30 --insecure \
+              -H @- -H 'Content-Type: application/json' "$API_URL" "$@"
           }
           find_review() {
-            gitops_api --get "${LIST_ARGS[@]}" | jq -r --arg field "$URL_FIELD" '.[0][$field] // empty'
+            gitops_api --get --data-urlencode state=opened --data-urlencode "source_branch=$DESTINATION" \
+              --data-urlencode "target_branch=$GITOPS_BASE_BRANCH" | jq -r '.[0].web_url // empty'
           }
           REVIEW_URL=$(find_review)
           if [[ -z "$REVIEW_URL" ]]; then
             if API_RESPONSE=$(gitops_api --data "$PAYLOAD"); then
-              REVIEW_URL=$(jq -er --arg field "$URL_FIELD" '.[$field]' <<< "$API_RESPONSE")
+              REVIEW_URL=$(jq -er '.web_url' <<< "$API_RESPONSE")
             else
               REVIEW_URL=$(find_review)
               test -n "$REVIEW_URL"
@@ -411,4 +391,4 @@ spec:
           fi
 
           printf '%s' "$REVIEW_URL" > "$MR_RESULT"
-          printf 'Opened GitOps review %s\n' "$REVIEW_URL"
+          printf 'GitLab GitOps merge request %s\n' "$REVIEW_URL"

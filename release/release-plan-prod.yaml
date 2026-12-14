@@ -1,5 +1,5 @@
 # Pin the resolver revision to the reviewed GitHub commit when applying in p02.
-# Trigger production promotion from a passing Snapshot. The pipeline opens a PR for review.
+# Trigger production promotion from a passing Snapshot. The pipeline opens a GitLab merge request for review.
 apiVersion: appstudio.redhat.com/v1alpha1
 kind: ReleasePlan
 metadata:
@@ -28,7 +28,7 @@ spec:
   tenantPipeline:
     params:
     - name: gitopsRepoUrl
-      value: https://github.com/luis5tb/google-lightspeed-agent-gitops.git
+      value: https://gitlab.cee.redhat.com/ai5-marketplace/google-lightspeed-agent-gitops.git
     - name: gitopsPublishMode
       value: review
     - name: gitopsBaseBranch
@@ -38,9 +38,9 @@ spec:
     - name: applicationName
       value: google-lightspeed-agent
     - name: gitopsTokenSecretName
-      value: gitops-pr-secret-github
+      value: gitops-mr-secret-gitlab
     - name: gitopsTokenSecretKey
-      value: token
+      value: password
     - name: konfluxConsoleUrl
       value: https://konflux-ui.apps.stone-prod-p02.hjvn.p1.openshiftapps.com
     pipelineRef:
