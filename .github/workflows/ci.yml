@@ -104,14 +104,20 @@ jobs:
     if: needs.detect-changes.outputs.pyproject == 'true'
     runs-on: ubuntu-latest
     container:
-      image: quay.io/centos/centos:stream10
+      image: registry.access.redhat.com/ubi10/python-312-minimal:latest
+      options: --user root
     steps:
+      - name: Install container tools
+        run: microdnf install -y tar gzip git
+
       - uses: actions/checkout@v4
 
       - name: Install Python and uv
         run: |
-          dnf install -y epel-release
-          dnf install -y python3-devel diffutils make uv
+          microdnf install -y make diffutils
+          # pyproject.toml / requirements-dev.txt is the single source of truth for the uv version.
+          UV_VERSION=$(grep -m1 -oP '^uv==\K[0-9.]+' requirements-dev.txt)
+          python3.12 -m pip install --no-cache-dir --break-system-packages "uv==${UV_VERSION}"
 
       - name: Verify lock files
         run: make lock-check
@@ -126,14 +132,20 @@ jobs:
     runs-on: ubuntu-latest
     continue-on-error: true
     container:
-      image: quay.io/centos/centos:stream10
+      image: registry.access.redhat.com/ubi10/python-312-minimal:latest
+      options: --user root
     steps:
+      - name: Install container tools
+        run: microdnf install -y tar gzip git
+
       - uses: actions/checkout@v4
 
       - name: Install dependencies
         run: |
-          dnf install -y epel-release
-          dnf install -y make uv
+          microdnf install -y make
+          # pyproject.toml / requirements-dev.txt is the single source of truth for the uv version.
+          UV_VERSION=$(grep -m1 -oP '^uv==\K[0-9.]+' requirements-dev.txt)
+          python3.12 -m pip install --no-cache-dir --break-system-packages "uv==${UV_VERSION}"
 
       - name: Scan dependencies
         run: make audit
@@ -148,20 +160,25 @@ jobs:
       (needs.lock-file-check.result == 'success' || needs.lock-file-check.result == 'skipped')
     runs-on: ubuntu-latest
     container:
-      image: quay.io/centos/centos:stream10
+      image: registry.access.redhat.com/ubi10/python-312-minimal:latest
+      options: --user root
     steps:
+      - name: Install container tools
+        run: microdnf install -y tar gzip git
+
       - uses: actions/checkout@v4
 
       - name: Install Python and uv
         run: |
-          dnf install -y epel-release
-          dnf install -y python3-devel uv
+          # pyproject.toml / requirements-dev.txt is the single source of truth for the uv version.
+          UV_VERSION=$(grep -m1 -oP '^uv==\K[0-9.]+' requirements-dev.txt)
+          python3.12 -m pip install --no-cache-dir --break-system-packages "uv==${UV_VERSION}"
 
       - name: Install dependencies
         run: |
-          uv pip install --system --require-hashes -r requirements-agent.txt --python python3.12
-          uv pip install --system --require-hashes -r requirements-dev.txt --python python3.12
-          uv pip install --system --no-deps -e . --python python3.12
+          python3.12 -m pip install --no-cache-dir --break-system-packages --require-hashes -r requirements-agent.txt
+          python3.12 -m pip install --no-cache-dir --break-system-packages --require-hashes -r requirements-dev.txt
+          python3.12 -m pip install --no-cache-dir --break-system-packages --no-deps -e .
 
       - name: Run ruff
         run: python3.12 -m ruff check src/ tests/
@@ -179,20 +196,25 @@ jobs:
       (needs.lock-file-check.result == 'success' || needs.lock-file-check.result == 'skipped')
     runs-on: ubuntu-latest
     container:
-      image: quay.io/centos/centos:stream10
+      image: registry.access.redhat.com/ubi10/python-312-minimal:latest
+      options: --user root
     steps:
+      - name: Install container tools
+        run: microdnf install -y tar gzip git
+
       - uses: actions/checkout@v4
 
       - name: Install Python and uv
         run: |
-          dnf install -y epel-release
-          dnf install -y python3-devel uv
+          # pyproject.toml / requirements-dev.txt is the single source of truth for the uv version.
+          UV_VERSION=$(grep -m1 -oP '^uv==\K[0-9.]+' requirements-dev.txt)
+          python3.12 -m pip install --no-cache-dir --break-system-packages "uv==${UV_VERSION}"
 
       - name: Install dependencies
         run: |
-          uv pip install --system --require-hashes -r requirements-agent.txt --python python3.12
-          uv pip install --system --require-hashes -r requirements-dev.txt --python python3.12
-          uv pip install --system --no-deps -e . --python python3.12
+          python3.12 -m pip install --no-cache-dir --break-system-packages --require-hashes -r requirements-agent.txt
+          python3.12 -m pip install --no-cache-dir --break-system-packages --require-hashes -r requirements-dev.txt
+          python3.12 -m pip install --no-cache-dir --break-system-packages --no-deps -e .
 
       - name: Run tests
         run: python3.12 -m pytest tests/ -v
