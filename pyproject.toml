@@ -60,6 +60,9 @@ agent = [
     "aiohttp>=3.14.4",
     # CVE-2026-104874: older C-extension items-view operations leak references
     "multidict>=6.9.1",
+    # CVE-2026-142207 (GHSA-q489-h3j7-j39m): PyYAML < 6.0.5 quadratic base-60
+    # integer parsing allows CPU exhaustion via safe_load
+    "pyyaml>=6.0.5",
     # CVE-2026-115522: FileArtifactService did not scope on-disk paths by app_name,
     # allowing cross-application artifact access (fixed in 2.7.0; 1.x backport 1.39.1).
     # 2.14.0 also raises the opentelemetry-api/sdk ceiling to 1.45.2, which lets
@@ -158,6 +161,9 @@ eval = [
     # letting attacker-controlled SQL inject PHP interpolations into generated
     # snippets. Fixed in 0.6.1 (the final sqlparse release).
     "sqlparse>=0.6.1",
+    # CVE-2026-142207 (GHSA-q489-h3j7-j39m): keep the eval environment on the
+    # fixed pyyaml release (quadratic base-60 integer parsing DoS)
+    "pyyaml>=6.0.5",
 ]
 dev = [
     "pytest>=8.0.0",
