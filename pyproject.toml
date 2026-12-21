@@ -27,7 +27,17 @@ dependencies = [
     "httpx>=0.27.0",
     "uvicorn>=0.30.0",
     "fastapi>=0.115.0",
-    "starlette>=1.3.1",
+    # CVE-2026-155940 / GHSA-r9ph-x68w-rx5r: the starlette route matcher accepted
+    # a trailing newline in request paths, so a POST to /%0A skipped the exact-path
+    # auth gate on the main A2A JSON-RPC endpoint (src/lightspeed_agent/auth/
+    # middleware.py); fixed in 1.11.1 and exploitable here
+    # CVE-2026-155725 / GHSA-g2cf-gvmv-xqv6: multipart charset DoS via request.form()
+    # (fixed in 1.11.0; not exercisable here since all endpoints are JSON-only with
+    # no form parsing, but pinned above the fix as defense-in-depth)
+    # CVE-2026-156195 / GHSA-c375-xmjr-3hg8: polynomial regex DoS on compound route
+    # parameters (fixed in 1.11.2; not exercisable here since every route is a
+    # literal path, but pinned above the fix as defense-in-depth)
+    "starlette>=1.11.2",
     "python-multipart>=0.0.31",
     "PyJWT[crypto]>=2.15.1",
     "cryptography>=50.0.0",
