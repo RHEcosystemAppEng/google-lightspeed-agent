@@ -131,7 +131,9 @@ agent = [
     # joserfc < 1.7.2: JWT trailing-padding malleability bypass
     # CVE-2026-75509/102946: JWT issuer-validation and JWS signature-verification bypasses
     # CVE-2026-119283/119284: unbounded JWE recipient processing and JWS memory allocation
-    "joserfc>=1.7.6",
+    # CVE-2026-156781: incomplete denylist in OctBinding.import_from_bytes() accepted
+    # certificates and prefixed public keys as HMAC secrets, enabling HS256 token forgery
+    "joserfc>=1.8.0",
 ]
 telemetry = [
     # Jaeger accepts OTLP directly; its native Python exporters are deprecated.
